@@ -240,3 +240,39 @@ export const pointClickQuickActions = [
   description: string;
   updates: Partial<{ interaction: InteractionType; cursor: string }>;
 }>;
+
+export const buildClickActionGroups = (uiMenus: Scene[]) => {
+  const builtInInteractions = new Set(quickInterfaceChoices.map((choice) => choice.interaction));
+  return [
+    {
+      label: "Your screens",
+      choices: buildUiScreenActions(uiMenus).map(({ menu, kind, description }) => ({
+        key: `screen-${menu.id}`,
+        label: menu.name,
+        description: `${kind}: ${description}`,
+        icon: Wand2,
+        updates: { interaction: "open_ui" as InteractionType, targetUiId: menu.id },
+      })),
+    },
+    {
+      label: "Built-in menus",
+      choices: quickInterfaceChoices.map((choice) => ({
+        key: choice.interaction,
+        label: choice.label,
+        description: "Built-in player interface",
+        icon: choice.icon,
+        updates: { interaction: choice.interaction, targetUiId: "" },
+      })),
+    },
+    ...responseChoiceGroups.map((group) => ({
+      label: group.label,
+      choices: group.choices.filter((choice) => !builtInInteractions.has(choice.interaction)).map((choice) => ({
+        key: choice.interaction,
+        label: choice.label,
+        description: choice.description || "",
+        icon: choice.icon,
+        updates: { interaction: choice.interaction, targetUiId: "" },
+      })),
+    })),
+  ].filter((group) => group.choices.length > 0);
+};

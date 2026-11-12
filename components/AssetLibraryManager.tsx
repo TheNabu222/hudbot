@@ -1,14 +1,13 @@
 import React, { useEffect, useState, useRef } from "react";
 import { Plus, Trash2, Play, Music, Image as ImageIcon, Search, Star, CheckSquare, Wand2 } from "lucide-react";
 import { Project, Asset } from "../types";
-import { v4 as uuidv4 } from "uuid";
 import { StudioFeatureHeader } from "./StudioFeatureHeader";
 
-const getLibraryAssetActionLabel = (asset: Pick<Asset, "type">) => {
+const getLibraryAssetActionLabel = (asset: Pick<Asset, "type">, placementLabel: string) => {
   if (asset.type === "audio") return "Add sound cue";
   if (asset.type === "video") return "Add video cue";
   if (asset.type === "script") return "Add script";
-  return "Place in room";
+  return placementLabel;
 };
 
 const normalizeCategoryName = (value: string) =>
@@ -21,6 +20,9 @@ interface AssetLibraryManagerProps {
   project: Project;
   updateProject: (updates: Partial<Project>) => void;
   onPlaceAsset?: (asset: Asset) => void;
+  onImportFiles: (files: File[], category: string) => Promise<void>;
+  placementLabel?: string;
+  placementTarget?: string;
   onEditImage?: (assetId: string) => void;
 }
 
@@ -29,6 +31,9 @@ export const AssetLibraryManager: React.FC<AssetLibraryManagerProps> = ({
   updateProject,
   onPlaceAsset,
   onEditImage,
+  onImportFiles,
+  placementLabel = "Place in room",
+  placementTarget = "current room",
 }) => {
   const [searchTerm, setSearchTerm] = useState("");
   const [activeCategory, setActiveCategory] = useState("all");
@@ -46,46 +51,15 @@ export const AssetLibraryManager: React.FC<AssetLibraryManagerProps> = ({
     onSubmit: (value: string) => void;
   } | null>(null);
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
-
-    const newAssets: Asset[] = [];
-    const uploadCategory =
-      activeCategory === "all" || activeCategory === "favorites"
-        ? "root"
-        : activeCategory;
-    const readPromises = Array.from(files).map(
-      (file) =>
-        new Promise<void>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = (event) => {
-            const result = event.target?.result as string;
-            if (result) {
-              const fileType = file.type;
-              let type: "image" | "audio" | "video" | "script" | "text" | "hitbox" | "ui_element" | "prefab" = "image";
-              if (fileType.startsWith("audio/")) type = "audio";
-              else if (fileType.startsWith("video/")) type = "video";
-
-              newAssets.push({
-                id: uuidv4(),
-                type,
-                name: file.name.replace(/\.[^/.]+$/, ""),
-                src: result,
-                category: uploadCategory,
-              });
-            }
-            resolve();
-          };
-          reader.onerror = reject;
-          reader.readAsDataURL(file);
-        })
-    );
-
-    Promise.all(readPromises).then(() => {
-      updateProject({ assets: [...project.assets, ...newAssets] });
+  const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files || []);
+    if (!files.length) return;
+    const category = activeCategory === "all" || activeCategory === "favorites" ? "root" : activeCategory;
+    try {
+      await onImportFiles(files, category);
+    } finally {
       if (uploadInputRef.current) uploadInputRef.current.value = "";
-    });
+    }
   };
 
   const categories = Array.from(
@@ -346,9 +320,8 @@ export const AssetLibraryManager: React.FC<AssetLibraryManagerProps> = ({
               <span className="font-comic font-bold text-[#ff4fc8]">
                 How to use a file:
               </span>{" "}
-              click <strong>Place in current room</strong> on any card. It will
-              appear on the canvas, then Cavebot jumps you back to Scene Studio
-              so you can drag, stretch, squash, and give it behaviors.
+              click <strong>{placementLabel}</strong> on a card to add it to <strong>{placementTarget}</strong>.
+              The same canvas opens with the new object selected for editing.
             </div>
           )}
 
@@ -506,7 +479,7 @@ export const AssetLibraryManager: React.FC<AssetLibraryManagerProps> = ({
                       className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#00a896]/50 bg-[#00ffcc]/20 px-3 py-2 font-comic text-sm font-bold text-[#00675d] shadow-sm hover:bg-[#00ffcc]/30 dark:border-[#00ffcc]/45 dark:bg-[#00ffcc]/10 dark:text-[#00ffcc] dark:hover:bg-[#00ffcc]/20"
                     >
                       <Plus size={13} />
-                      {getLibraryAssetActionLabel(asset)}
+                      {getLibraryAssetActionLabel(asset, placementLabel)}
                     </button>
                   )}
 

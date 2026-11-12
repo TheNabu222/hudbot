@@ -1,0 +1,15 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import assert from "node:assert/strict";
+import { build } from "esbuild";
+const [sourcePath, destination] = process.argv.slice(2);
+if (!sourcePath || !destination) throw new Error("Usage: node scripts/export-project-package.mjs input.json output.zip");
+const bundle = await build({stdin:{contents:'export * from "./utils/projectPackage"; export {generateExportHtml} from "./utils/exportHtml";',resolveDir:process.cwd()},bundle:true,platform:"node",format:"esm",write:false});
+const {createProjectPackage,readProjectPackage,generateExportHtml}=await import("data:text/javascript;base64,"+Buffer.from(bundle.outputFiles[0].text).toString("base64"));
+const source=JSON.parse(await fs.readFile(sourcePath,"utf8"));
+const result=await createProjectPackage(source,p=>generateExportHtml(p,{preserveAssetSources:true}));
+const restored=await readProjectPackage(result.bytes);
+assert.deepEqual(restored,source,"Full project round trip must preserve every field and payload before writing");
+await fs.mkdir(path.dirname(path.resolve(destination)),{recursive:true});
+await fs.writeFile(destination,result.bytes,{flag:"wx"});
+console.log(JSON.stringify({output:path.resolve(destination),originalBytes:(await fs.stat(sourcePath)).size,packageBytes:result.bytes.length,jsonBytes:Buffer.byteLength(JSON.stringify(result.project,null,2)),assetFiles:result.assetFiles,embeddedOccurrences:result.embeddedOccurrences,existingLinkedSources:result.linkedSources,roundTrip:"all fields and asset payloads preserved"},null,2));

@@ -138,17 +138,17 @@ assert.match(
 );
 assert.match(
   appSource,
-  /editorMode === "ui_stage" \? "Place in UI screen" : "Place in room"/,
+  /canvasEditorMode === "ui_stage" \? "Place in UI screen" : "Place in room"/,
   "shared asset placement controls should label the active UI canvas separately from room placement",
 );
 assert.match(
   appSource,
-  /const handleWorkflowModeChange = \(mode: EditorMode\) => \{\s*if \(isPlaying\) \{\s*setIsPlaying\(false\);[\s\S]*?setActiveDialogue\(null\);[\s\S]*?closePlayOverlays\(\);[\s\S]*?setEditorMode\(mode\);[\s\S]*?\};/,
+  /const handleWorkflowModeChange = \(mode: EditorMode\) => \{\s*setCodePlayHtml\(\"\"\);\s*if \(isPlaying\) \{\s*setIsPlaying\(false\);[\s\S]*?setActiveDialogue\(null\);[\s\S]*?closePlayOverlays\(\);[\s\S]*?setEditorMode\(mode\);[\s\S]*?\};/,
   "switching workflow tabs while testing should end Play mode and close runtime overlays before changing editor context",
 );
 assert.match(
   appSource,
-  /const handleWorkflowExport = \(\) => \{\s*if \(isPlaying\) \{\s*setIsPlaying\(false\);[\s\S]*?setActiveDialogue\(null\);[\s\S]*?closePlayOverlays\(\);[\s\S]*?setIsPublishMenuOpen\(true\);[\s\S]*?\};/,
+  /const handleWorkflowExport = \(\) => \{\s*setCodePlayHtml\(\"\"\);\s*if \(isPlaying\) \{\s*setIsPlaying\(false\);[\s\S]*?setActiveDialogue\(null\);[\s\S]*?closePlayOverlays\(\);[\s\S]*?setIsPublishMenuOpen\(true\);[\s\S]*?\};/,
   "opening Publish while testing should end Play mode and close runtime overlays before showing export choices",
 );
 assert.match(
@@ -164,7 +164,7 @@ assert.match(
 
 assert.match(
   clickEditorSource,
-  /Open Your Custom Screens/,
+  /buildClickActionGroups\(uiMenus\)/,
   "click editor should expose custom UI screens as first-class actions",
 );
 assert.match(
@@ -178,8 +178,8 @@ assert.match(
   "custom almanac and journal screens should be classified for click wiring",
 );
 assert.match(
-  clickEditorSource,
-  /Built-in HUD and Menus/,
+  pointClickActionsSource,
+  /label: "Built-in menus"/,
   "built-in overlay actions should remain separately available from custom Screen UI actions",
 );
 assert.match(

@@ -20,6 +20,7 @@ export default defineConfig(({ mode }) => {
           ],
         },
       },
+      optimizeDeps: { include: ["fflate"] },
       plugins: [react(), viteSingleFile()],
       define: {
         'process.env.API_KEY': JSON.stringify(env.GEMINI_API_KEY),

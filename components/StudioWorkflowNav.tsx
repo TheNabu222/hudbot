@@ -1,8 +1,12 @@
-import React from "react";
+import React, { useState } from "react";
 import {
+  Code2,
+  Database,
+  ChevronDown,
   Backpack,
   BookOpen,
   Download,
+  ArrowLeft,
   FolderOpen,
   Image as ImageIcon,
   Layers,
@@ -11,7 +15,6 @@ import {
   MessageSquare,
   Play,
   ScrollText,
-  Sparkles,
   Square,
   StopCircle,
   Users,
@@ -27,9 +30,8 @@ export type EditorMode =
   | "ui_stage"
   | "rpg_systems"
   | "map_maker"
-  | "assets";
-
-type WorkspacePhase = "collect" | "compose" | "behaviors" | "connect";
+  | "assets"
+  | "code";
 
 const testIdPart = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 
@@ -41,43 +43,14 @@ interface StudioWorkflowNavProps {
   onRpgTabChange?: (tab: RpgSubtool) => void;
   onTogglePlay: () => void;
   onExport: () => void;
+  canvasLabel?: string;
+  onReturnToCanvas?: () => void;
 }
 
 export type RpgSubtool = "quests" | "stats" | "characters" | "lore";
 
-const phaseForMode: Record<EditorMode, WorkspacePhase> = {
-  assets: "collect",
-  stage: "compose",
-  scenes: "compose",
-  ui_maker: "compose",
-  ui_stage: "compose",
-  dialogue: "behaviors",
-  items: "behaviors",
-  rpg_systems: "behaviors",
-  map_maker: "connect",
-};
-
-const phaseCopy: Record<WorkspacePhase, { eyebrow: string; detail: string }> = {
-  collect: {
-    eyebrow: "Feed the archive",
-    detail: "Gather, tag, edit, and prepare the ingredients of your world.",
-  },
-  compose: {
-    eyebrow: "Build the visible world",
-    detail: "Arrange rooms, props, interfaces, and all the clickable little freaks.",
-  },
-  behaviors: {
-    eyebrow: "Teach it how to react",
-    detail: "Write conversations, items, quests, rules, relationships, and consequences.",
-  },
-  connect: {
-    eyebrow: "Make the world navigable",
-    detail: "Connect locations and reveal how the player moves through the game.",
-  },
-};
-
 const subtools: Record<
-  WorkspacePhase,
+  "collect" | "compose" | "behaviors" | "connect",
   Array<{
     mode: EditorMode;
     rpgTab?: RpgSubtool;
@@ -172,22 +145,17 @@ const subtools: Record<
   ],
 };
 
-const phases: Array<{
-  id: WorkspacePhase;
-  number: string;
-  label: string;
-  defaultMode: EditorMode;
-}> = [
-  { id: "collect", number: "01", label: "Collect", defaultMode: "assets" },
-  { id: "compose", number: "02", label: "Compose", defaultMode: "stage" },
-  {
-    id: "behaviors",
-    number: "03",
-    label: "Behaviors",
-    defaultMode: "dialogue",
-  },
-  { id: "connect", number: "04", label: "Connect", defaultMode: "map_maker" },
+export const studioTools = [
+  ...subtools.compose,
+  ...subtools.collect,
+  ...subtools.behaviors,
+  ...subtools.connect,
+  { mode: "code" as EditorMode, rpgTab: undefined, label: "Code", note: "HTML, CSS & JavaScript with game preview", icon: Code2 },
 ];
+
+export const getStudioTool = (mode: EditorMode, rpgTab?: string) =>
+  studioTools.find((tool) => tool.mode === mode && (!tool.rpgTab || tool.rpgTab === rpgTab))
+  || studioTools.find((tool) => tool.mode === mode)!;
 
 export const StudioWorkflowNav: React.FC<StudioWorkflowNavProps> = ({
   editorMode,
@@ -197,105 +165,68 @@ export const StudioWorkflowNav: React.FC<StudioWorkflowNavProps> = ({
   onRpgTabChange,
   onTogglePlay,
   onExport,
+  canvasLabel,
+  onReturnToCanvas,
 }) => {
-  const activePhase = phaseForMode[editorMode];
-  const activeCopy = phaseCopy[activePhase];
-
+  const activeTool = getStudioTool(editorMode, rpgTab);
+  const isCanvas = editorMode === "stage" || editorMode === "ui_stage";
+  const [dataOpen, setDataOpen] = useState(false);
+  const dataTools = studioTools.filter(tool => !["stage", "ui_maker", "ui_stage", "code"].includes(tool.mode));
+  const choose = (tool: typeof studioTools[number]) => {
+    setDataOpen(false);
+    if (tool.rpgTab) onRpgTabChange?.(tool.rpgTab);
+    onModeChange(tool.mode);
+  };
   return (
-    <nav className="studio-workflow" aria-label="Game creation workflow">
-      <div className="studio-workflow__rail">
-        <div className="studio-workflow__steps" role="tablist">
-          {phases.map((phase) => {
-            const isActive = activePhase === phase.id && !isPlaying;
-            return (
-              <button
-                key={phase.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                aria-label={`${phase.label} workspace`}
-                data-testid={`workflow-${phase.id}`}
-                onClick={() => onModeChange(phase.defaultMode)}
-                className={`studio-step ${isActive ? "is-active" : ""}`}
-              >
-                <span className="studio-step__number">{phase.number}</span>
-                <span className="studio-step__label">{phase.label}</span>
-              </button>
-            );
-          })}
-
-          <button
-            type="button"
-            onClick={onTogglePlay}
+    <nav className="studio-workflow studio-unified-nav studio-scene-maker-nav" aria-label="Studio tools">
+      <div className="studio-unified-nav__row">
+        <div className="studio-unified-nav__tools">
+          <button type="button" className={`studio-tool-link ${editorMode === "stage" && !isPlaying ? "is-active" : ""}`}
+            aria-label="Scene Studio tool" aria-pressed={editorMode === "stage" && !isPlaying} data-testid="subtool-scene-studio"
+            onClick={() => { setDataOpen(false); onModeChange("stage"); }}><ImageIcon size={18} /> Scene</button>
+          <button type="button" className={`studio-tool-link ${["ui_maker", "ui_stage"].includes(editorMode) && !isPlaying ? "is-active" : ""}`}
+            aria-label="Interface Studio tool" aria-pressed={["ui_maker", "ui_stage"].includes(editorMode) && !isPlaying}
+            data-testid="subtool-interface-studio" onClick={() => { setDataOpen(false); onModeChange("ui_maker"); }}><LayoutTemplate size={18} /> Game interface</button>
+          <div className="studio-data-menu" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setDataOpen(false); }}>
+            <button type="button" className={`studio-tool-link ${dataTools.includes(activeTool) && !isPlaying ? "is-active" : ""}`}
+              aria-expanded={dataOpen} aria-controls="studio-game-data" onClick={() => setDataOpen(open => !open)}
+              onKeyDown={event => { if (event.key === "Escape") setDataOpen(false); }}><Database size={18} /> Game data <ChevronDown size={14} /></button>
+            {dataOpen && <div id="studio-game-data" className="studio-data-menu__list" onKeyDown={event => { if (event.key === "Escape") { setDataOpen(false); (event.currentTarget.previousElementSibling as HTMLElement)?.focus(); } }}>
+              {dataTools.map(tool => {
+                const Icon = tool.icon;
+                return <button type="button" key={`${tool.mode}-${tool.rpgTab || tool.label}`} aria-label={`${tool.label} tool`}
+                  aria-pressed={activeTool === tool && !isPlaying} data-testid={`subtool-${testIdPart(tool.rpgTab || tool.label)}`}
+                  onClick={() => choose(tool)}><Icon size={17} /><span><strong>{tool.label}</strong><small>{tool.note}</small></span></button>;
+              })}
+            </div>}
+          </div>
+          <button type="button" className={`studio-tool-link ${editorMode === "code" && !isPlaying ? "is-active" : ""}`}
+            aria-label="Code tool" aria-pressed={editorMode === "code" && !isPlaying} data-testid="subtool-code"
+            onClick={() => { setDataOpen(false); onModeChange("code"); }}><Code2 size={18} /> Code</button>
+        </div>
+        <div className="studio-unified-nav__actions">
+          <button type="button" onClick={onTogglePlay}
             aria-label={isPlaying ? "Stop play test" : "Start play test"}
             data-testid={isPlaying ? "workflow-stop-test" : "workflow-play"}
-            className={`studio-step studio-step--play ${isPlaying ? "is-active" : ""}`}
-          >
-            <span className="studio-step__number">05</span>
+            className={`studio-tool-link studio-tool-link--play ${isPlaying ? "is-active" : ""}`}>
             {isPlaying ? <StopCircle size={16} /> : <Play size={16} />}
-            <span className="studio-step__label">
-              {isPlaying ? "Stop Test" : "Play"}
-            </span>
+            <span>{isPlaying ? "Stop Test" : "Play"}</span>
           </button>
-
-          <button
-            type="button"
-            onClick={onExport}
-            aria-label="Publish or export game"
-            data-testid="workflow-publish"
-            className="studio-step studio-step--publish"
-          >
-            <span className="studio-step__number">06</span>
-            <Download size={16} />
-            <span className="studio-step__label">Publish</span>
+          <button type="button" onClick={onExport} aria-label="Publish or export game"
+            data-testid="workflow-publish" className="studio-tool-link">
+            <Download size={16} /><span>Export</span>
           </button>
         </div>
       </div>
-
-      <div className="studio-workflow__context">
-        <div className="studio-workflow__copy">
-          <span className="studio-workflow__eyebrow">
-            <Sparkles size={13} />
-            {isPlaying ? "The toy is alive" : activeCopy.eyebrow}
-          </span>
-          <span className="studio-workflow__detail">
-            {isPlaying
-              ? "Click around as a player. Stop the test whenever you want to keep building."
-              : activeCopy.detail}
-          </span>
-        </div>
-
-        {!isPlaying && (
-          <div className="studio-subtools" aria-label="Current phase tools">
-            {subtools[activePhase]
-              .map((tool) => {
-              const Icon = tool.icon;
-              const isActive =
-                editorMode === tool.mode &&
-                (!tool.rpgTab || tool.rpgTab === rpgTab);
-              return (
-                <button
-                  key={`${tool.mode}-${tool.rpgTab || tool.label}`}
-                  type="button"
-                  aria-label={`${tool.label} tool`}
-                  data-testid={`subtool-${testIdPart(tool.rpgTab || tool.label)}`}
-                  onClick={() => {
-                    if (tool.rpgTab) onRpgTabChange?.(tool.rpgTab);
-                    onModeChange(tool.mode);
-                  }}
-                  className={`studio-subtool ${isActive ? "is-active" : ""}`}
-                  title={tool.note}
-                >
-                  <Icon size={15} />
-                  <span>
-                    <strong>{tool.label}</strong>
-                    <small>{isActive ? "Editing now" : tool.note}</small>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+      <div className="studio-workspace-context">
+        {!isCanvas && !isPlaying && onReturnToCanvas && (
+          <button type="button" onClick={onReturnToCanvas} className="studio-return-canvas">
+            <ArrowLeft size={14} /> Back to canvas
+          </button>
         )}
+        <span className="studio-workspace-context__canvas">{canvasLabel || "Canvas"}</span>
+        <span aria-hidden="true">/</span>
+        <span>{isPlaying ? "Play test" : activeTool.label}</span>
       </div>
     </nav>
   );

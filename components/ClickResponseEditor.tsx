@@ -22,10 +22,8 @@ import {
   SceneObject,
 } from "../types";
 import {
-  buildUiScreenActions,
+  buildClickActionGroups,
   labelForResponse,
-  quickInterfaceChoices,
-  responseChoiceGroups,
 } from "../utils/pointClickActions";
 
 const testIdPart = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "-");
@@ -55,160 +53,68 @@ export const ClickResponseTypePicker: React.FC<{
   value: InteractionType;
   targetUiId?: string;
   uiMenus?: Scene[];
+  allowNone?: boolean;
   onChange: (interaction: InteractionType) => void;
   onChooseAction?: (updates: Partial<ClickResponse>) => void;
-}> = ({ value, targetUiId, uiMenus = [], onChange, onChooseAction }) => {
-  const screenActions = buildUiScreenActions(uiMenus);
+}> = ({ value, targetUiId, uiMenus = [], allowNone = true, onChange, onChooseAction }) => {
+  const [search, setSearch] = useState("");
+  const [category, setCategory] = useState("All actions");
+  const groups = buildClickActionGroups(uiMenus);
+  const query = search.trim().toLowerCase();
+  const filteredGroups = groups.filter((group) => category === "All actions" || category === group.label)
+    .map((group) => ({ ...group, choices: group.choices.filter((choice) =>
+      `${choice.label} ${choice.description} ${group.label}`.toLowerCase().includes(query),
+    ) })).filter((group) => group.choices.length > 0);
   const choose = (updates: Partial<ClickResponse>) => {
     if (onChooseAction) onChooseAction(updates);
     else if (updates.interaction) onChange(updates.interaction);
   };
-
   return (
-    <div className="space-y-2 rounded border border-neutral-800 bg-neutral-950/70 p-2">
-      <button
-        type="button"
-        onClick={() => choose({ interaction: "none", targetUiId: "" })}
-        aria-label="Set click response to do nothing"
-        data-testid="click-response-none"
-        className={`w-full rounded border px-2 py-2 text-left text-[10px] font-bold ${
-          value === "none"
-            ? "border-emerald-400 bg-emerald-500/15 text-white"
-            : "border-neutral-800 bg-neutral-900 text-neutral-400 hover:text-white"
-        }`}
-      >
-        Do nothing
-      </button>
-      <div className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
-        {screenActions.length > 0 && (
-          <div>
-            <div className="mb-1 px-1 text-[9px] font-bold uppercase tracking-wide text-neutral-500">
-              Open Your Custom Screens
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              {screenActions.map(({ menu, kind, description }) => {
-                const isActive = value === "open_ui" && targetUiId === menu.id;
-                return (
-                  <button
-                    key={menu.id}
-                    type="button"
-                    aria-label={`Open custom screen ${menu.name}`}
-                    data-testid={`click-response-open-ui-${menu.id}`}
-                    onClick={() =>
-                      choose({
-                        interaction: "open_ui",
-                        targetUiId: menu.id,
-                      })
-                    }
-                    className={`flex min-h-[38px] items-center gap-2 rounded border px-2 py-2 text-left text-[10px] font-bold ${
-                      isActive
-                        ? "border-cyan-300 bg-cyan-500/15 text-white"
-                        : "border-neutral-800 bg-neutral-900 text-neutral-300 hover:border-cyan-400/50 hover:text-white"
-                    }`}
-                  >
-                    <Wand2
-                      size={13}
-                      className={isActive ? "text-cyan-200" : "text-cyan-400"}
-                    />
-                    <span className="min-w-0">
-                      <span className="block truncate">{menu.name}</span>
-                      <span className="block truncate text-[8px] text-neutral-500">
-                        {kind}: {description}
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-        <div>
-          <div className="mb-1 px-1 text-[9px] font-bold uppercase tracking-wide text-neutral-500">
-            Built-in HUD and Menus
-          </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            {quickInterfaceChoices.map((choice) => {
-              const Icon = choice.icon;
-              const isActive = value === choice.interaction;
-              return (
-                <button
-                  key={choice.interaction}
-                  type="button"
-                  aria-label={choice.label}
-                  data-testid={`click-response-built-in-${choice.interaction}`}
-                  onClick={() =>
-                    choose({
-                      interaction: choice.interaction,
-                      targetUiId: "",
-                    })
-                  }
-                  className={`flex min-h-[38px] items-center gap-2 rounded border px-2 py-2 text-left text-[10px] font-bold ${
-                    isActive
-                      ? "border-cyan-300 bg-cyan-500/15 text-white"
-                      : "border-neutral-800 bg-neutral-900 text-neutral-300 hover:border-cyan-400/50 hover:text-white"
-                  }`}
-                >
-                  <Icon
-                    size={13}
-                    className={isActive ? "text-cyan-200" : "text-cyan-400"}
-                  />
-                  <span className="min-w-0">
-                    <span className="block truncate">{choice.label}</span>
-                    <span className="block truncate text-[8px] text-neutral-500">
-                      built-in player surface
-                    </span>
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-        {responseChoiceGroups.map((group) => (
+    <div className="studio-action-picker space-y-2 rounded border border-neutral-800 bg-neutral-950/70 p-2">
+      <div className="studio-action-picker__filters">
+        <input type="search" aria-label="Find an action or screen" placeholder="Find an action or screen…"
+          value={search} onChange={(event) => setSearch(event.target.value)} />
+        <select aria-label="Action category" value={category} onChange={(event) => setCategory(event.target.value)}>
+          <option>All actions</option>
+          {groups.map((group) => <option key={group.label}>{group.label}</option>)}
+        </select>
+      </div>
+      {allowNone && (
+        <button type="button" onClick={() => choose({ interaction: "none", targetUiId: "" })}
+          aria-label="Set click response to do nothing" data-testid="click-response-none"
+          className="w-full rounded border border-neutral-700 px-2 py-2 text-left text-xs">
+          Do nothing
+        </button>
+      )}
+      <div className="studio-action-picker__results">
+        {filteredGroups.map((group) => (
           <div key={group.label}>
-            <div className="mb-1 px-1 text-[9px] font-bold uppercase tracking-wide text-neutral-500">
-              {group.label}
-            </div>
+            <div className="mb-1 mt-2 text-xs font-bold text-neutral-400">{group.label}</div>
             <div className="grid grid-cols-2 gap-1.5">
               {group.choices.map((choice) => {
                 const Icon = choice.icon;
+                const active = value === choice.updates.interaction &&
+                  (value !== "open_ui" || targetUiId === choice.updates.targetUiId);
+                const customScreen = choice.key.startsWith("screen-");
                 return (
-                  <button
-                    key={choice.interaction}
-                    type="button"
-                    aria-label={choice.label}
-                    data-testid={`click-response-action-${testIdPart(choice.interaction)}`}
-                    onClick={() =>
-                      choose({
-                        interaction: choice.interaction,
-                        targetUiId:
-                          choice.interaction === "open_ui" ||
-                          choice.interaction === "close_ui"
-                            ? targetUiId || ""
-                            : "",
-                      })
-                    }
-                    className={`flex min-h-[38px] items-center gap-2 rounded border px-2 py-2 text-left text-[10px] font-bold ${
-                      value === choice.interaction &&
-                      (choice.interaction !== "open_ui" || !targetUiId)
-                        ? "border-emerald-400 bg-emerald-500/15 text-white"
-                        : "border-neutral-800 bg-neutral-900 text-neutral-300 hover:border-emerald-500/40 hover:text-white"
-                    }`}
-                  >
-                    <Icon
-                      size={13}
-                      className={
-                        value === choice.interaction
-                          ? "text-emerald-300"
-                          : "text-pink-400"
-                      }
-                    />
-                    <span className="min-w-0">{choice.label}</span>
+                  <button key={choice.key} type="button" aria-label={customScreen ? `Open custom screen ${choice.label}` : choice.label}
+                    aria-pressed={active}
+                    data-testid={customScreen ? `click-response-open-ui-${choice.updates.targetUiId}` : group.label === "Built-in menus" ? `click-response-built-in-${choice.updates.interaction}` : `click-response-action-${testIdPart(choice.updates.interaction)}`}
+                    onClick={() => choose({ ...choice.updates,
+                      targetUiId: choice.updates.interaction === "close_ui" ? targetUiId || "" : choice.updates.targetUiId,
+                    })}
+                    className={`flex min-h-[42px] items-center gap-2 rounded border px-2 py-2 text-left text-xs ${active ? "border-cyan-300 bg-cyan-500/15 text-white" : "border-neutral-700 bg-neutral-900 text-neutral-200 hover:border-cyan-400"}`}>
+                    <Icon size={14} className="shrink-0 text-cyan-300" />
+                    <span className="min-w-0"><span className="block font-bold">{choice.label}</span>
+                      {choice.description && <span className="block text-[11px] text-neutral-400">{choice.description}</span>}
+                    </span>
                   </button>
                 );
               })}
             </div>
           </div>
         ))}
+        {filteredGroups.length === 0 && <p className="p-3 text-sm text-neutral-400">No matching actions or screens.</p>}
       </div>
     </div>
   );
@@ -235,7 +141,7 @@ export const ClickResponseEditor: React.FC<ClickResponseEditorProps> = ({
   startNumber = 2,
 }) => {
   const [isAdding, setIsAdding] = useState(responses.length === 0);
-  const screenActions = buildUiScreenActions(uiMenus);
+  const [editingResponseId, setEditingResponseId] = useState<string | null>(null);
 
   useEffect(() => {
     if (responses.length === 0) setIsAdding(true);
@@ -320,110 +226,12 @@ export const ClickResponseEditor: React.FC<ClickResponseEditorProps> = ({
       </div>
 
       {isAdding && (
-        <div className="max-h-[52vh] space-y-3 overflow-y-auto rounded border border-neutral-700 bg-neutral-950 p-2 pr-1">
-          {screenActions.length > 0 && (
-            <div>
-              <div className="mb-1 px-1 text-[9px] font-bold uppercase tracking-wide text-neutral-500">
-                Open Your Custom Screens
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {screenActions.map(({ menu, kind, description }) => (
-                  <button
-                    key={menu.id}
-                    type="button"
-                    onClick={() => {
-                      onChange([
-                        ...responses,
-                        {
-                          id: crypto.randomUUID(),
-                          interaction: "open_ui",
-                          targetUiId: menu.id,
-                        },
-                      ]);
-                      setIsAdding(false);
-                    }}
-                    className="flex min-h-[38px] items-center gap-2 rounded border border-neutral-800 bg-neutral-900 px-2 py-2 text-left text-[10px] font-bold text-neutral-300 hover:border-cyan-400/50 hover:text-white"
-                  >
-                    <Wand2 size={13} className="text-cyan-400" />
-                    <span className="min-w-0">
-                      <span className="block truncate">{menu.name}</span>
-                      <span className="block truncate text-[8px] text-neutral-500">
-                        {kind}: {description}
-                      </span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-          <div>
-            <div className="mb-1 px-1 text-[9px] font-bold uppercase tracking-wide text-neutral-500">
-              Built-in HUD and Menus
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              {quickInterfaceChoices.map((choice) => {
-                const Icon = choice.icon;
-                return (
-                  <button
-                    key={choice.interaction}
-                    type="button"
-                    onClick={() => {
-                      onChange([
-                        ...responses,
-                        {
-                          id: crypto.randomUUID(),
-                          interaction: choice.interaction,
-                        },
-                      ]);
-                      setIsAdding(false);
-                    }}
-                    className="flex min-h-[38px] items-center gap-2 rounded border border-neutral-800 bg-neutral-900 px-2 py-2 text-left text-[10px] font-bold text-neutral-300 hover:border-cyan-400/50 hover:text-white"
-                  >
-                    <Icon size={13} className="text-cyan-400" />
-                    <span className="min-w-0">
-                      <span className="block truncate">{choice.label}</span>
-                      <span className="block truncate text-[8px] text-neutral-500">
-                        built-in player surface
-                      </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-          {responseChoiceGroups.map((group) => (
-            <div key={group.label}>
-              <div className="mb-1 px-1 text-[9px] font-bold uppercase tracking-wide text-neutral-500">
-                {group.label}
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {group.choices.map((choice) => {
-                  const Icon = choice.icon;
-                  return (
-                    <button
-                      key={choice.interaction}
-                      type="button"
-                      onClick={() => {
-                        onChange([
-                          ...responses,
-                          {
-                            id: crypto.randomUUID(),
-                            interaction: choice.interaction,
-                          },
-                        ]);
-                        setIsAdding(false);
-                      }}
-                      className="flex min-h-[38px] items-center gap-2 rounded border border-neutral-800 bg-neutral-900 px-2 py-2 text-left text-[10px] font-bold text-neutral-300 hover:border-emerald-500/50 hover:text-white"
-                    >
-                      <Icon size={13} className="text-pink-400" />
-                      <span className="min-w-0">{choice.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
-        </div>
+        <ClickResponseTypePicker value="none" allowNone={false} uiMenus={uiMenus}
+          onChange={() => {}}
+          onChooseAction={(updates) => {
+            onChange([...responses, { id: crypto.randomUUID(), interaction: "none", ...updates }]);
+            setIsAdding(false);
+          }} />
       )}
 
       {responses.map((response, index) => (
@@ -436,6 +244,12 @@ export const ClickResponseEditor: React.FC<ClickResponseEditorProps> = ({
               {index + startNumber}. {labelForResponse(response, uiMenus)}
             </span>
             <div className="flex items-center gap-0.5">
+              <button type="button" aria-label={`Change action ${index + startNumber}`}
+                aria-expanded={editingResponseId === response.id}
+                onClick={() => setEditingResponseId((id) => id === response.id ? null : response.id)}
+                className="rounded px-2 py-1 text-xs text-cyan-300 hover:bg-neutral-800">
+                Change
+              </button>
               <button
                 type="button"
                 disabled={index === 0}
@@ -468,6 +282,15 @@ export const ClickResponseEditor: React.FC<ClickResponseEditorProps> = ({
               </button>
             </div>
           </div>
+
+          {editingResponseId === response.id && (
+            <ClickResponseTypePicker value={response.interaction} targetUiId={response.targetUiId} uiMenus={uiMenus}
+              onChange={(interaction) => updateResponse(response.id, { interaction })}
+              onChooseAction={(updates) => {
+                updateResponse(response.id, updates);
+                setEditingResponseId(null);
+              }} />
+          )}
 
           {response.interaction === "dialogue" && (
             <div className="space-y-2">

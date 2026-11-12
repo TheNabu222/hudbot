@@ -137,13 +137,13 @@ const findReferencedAssetSrc = (project: Project, assetId?: string | null) => {
   return "";
 };
 
-export function generateExportHtml(sourceProject: Project): string {
+export function generateExportHtml(sourceProject: Project, options: { preserveAssetSources?: boolean } = {}): string {
   const sourceDeviceFrameAssetId = sourceProject.globalSettings?.deviceFrame?.assetId;
   const sourceDeviceFrameAssetSrc = findReferencedAssetSrc(
     sourceProject,
     sourceDeviceFrameAssetId,
   );
-  const project = prepareProjectForExport(sourceProject, {
+  const project = options.preserveAssetSources ? sourceProject : prepareProjectForExport(sourceProject, {
     assetScope: "used",
     includeEmbeddedAssetData: "fallback",
   });
@@ -3567,11 +3567,11 @@ export function generateExportHtml(sourceProject: Project): string {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${project.name}</title>
+  <title>${escapeHtml(project.name)}</title>
   <style>
     ${css}
     /* Custom User CSS */
-    ${project.globalSettings?.customCss || ""}
+    ${(project.globalSettings?.customCss || "").replace(/<\/style/gi, "<\\/style")}
   </style>
 </head>
 <body>
@@ -3587,6 +3587,8 @@ export function generateExportHtml(sourceProject: Project): string {
           ${scenesHtml}
         </div>
         
+        <div id="custom-game-html" style="position:absolute;inset:0;z-index:10001;pointer-events:none;">${project.globalSettings?.customHtml || ""}</div>
+        <style>#custom-game-html > * { pointer-events: auto; }</style>
         <div id="ui-layer" style="position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;">
           <!-- Custom UI Menus -->
           ${uiMenusHtml}
@@ -3735,8 +3737,20 @@ export function generateExportHtml(sourceProject: Project): string {
   ${project.globalSettings?.dialoguePosition === 'below' ? '<div id="dialogue-box"></div>' : ''}
   </div> <!-- Close scale-wrapper -->
 
-  <script id="__GAME_DATA__" type="application/json">${JSON.stringify(project).split("</script>").join("<\\/script>").split("</SCRIPT>").join("<\\/script>")}</script>
+  <script id="__GAME_DATA__" type="application/json">${JSON.stringify(project).replace(/</g, "\\u003c")}</script>
   <script>${js}</script>
+  <script>
+    window.Cavebot = {
+      get state() { return state; },
+      project: gameData,
+      showDialogue: (...args) => window.showSimpleDialogue(...args),
+      goToScene: (...args) => window.travelToScene(...args),
+      openInventory: () => window.toggleInventory()
+    };
+    document.dispatchEvent(new CustomEvent('cavebot:ready', { detail: window.Cavebot }));
+    try { new Function(${JSON.stringify(project.globalSettings?.customJavaScript || "").replace(/</g, "\\u003c")})(); }
+    catch (error) { console.error('Game custom JavaScript:', error); window.dispatchEvent(new ErrorEvent('error', { message: error.message })); }
+  </script>
 </body>
 </html>`;
 }

@@ -734,6 +734,8 @@ export interface Project {
     uiBorderRadius?: number;
     uiFontFamily?: string;
     customCss?: string;
+    customHtml?: string;
+    customJavaScript?: string;
     customSkills?: string[];
     customNeeds?: string[];
     customSkillDefinitions?: Record<string, StatTrackDefinition>;

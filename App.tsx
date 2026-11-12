@@ -97,6 +97,8 @@ import {
   ClickResponse,
 } from "./types";
 import { generateExportHtml } from "./utils/exportHtml";
+import { GameCodeWorkspace, GamePreview } from "./components/GameCodeWorkspace";
+import { SceneFilmstrip } from "./components/SceneFilmstrip";
 import { TEMPLATES } from "./utils/templates";
 import { ImageEditorModal } from "./components/ImageEditorModal";
 import { exportToTwee, importFromTwee } from "./utils/twineAdapter";
@@ -152,6 +154,7 @@ import {
   EditorMode,
   RpgSubtool,
   StudioWorkflowNav,
+  getStudioTool,
 } from "./components/StudioWorkflowNav";
 import {
   DeviceFrameCalibration,
@@ -1250,6 +1253,16 @@ const App: React.FC = () => {
   const [recentAssetIds, setRecentAssetIds] = useState<string[]>([]);
 
   const [editorMode, setEditorMode] = useState<EditorMode>("stage");
+  const [canvasWorkspaceMode, setCanvasWorkspaceMode] = useState<"stage" | "ui_stage">("stage");
+  const [isFeatureExpanded, setIsFeatureExpanded] = useState(false);
+  const [codePlayHtml, setCodePlayHtml] = useState("");
+  const [isPackaging, setIsPackaging] = useState(false);
+  const [projectFileStatus, setProjectFileStatus] = useState<{ kind: "busy" | "success" | "error"; message: string } | null>(null);
+  const isCanvasWorkspace = editorMode === "stage" || editorMode === "ui_stage";
+  const canvasEditorMode = isCanvasWorkspace ? editorMode : canvasWorkspaceMode;
+  useEffect(() => {
+    if (editorMode === "stage" || editorMode === "ui_stage") setCanvasWorkspaceMode(editorMode);
+  }, [editorMode]);
   const editorModeBeforePlayRef = useRef<EditorMode>("stage");
   const [isHelpCenterOpen, setIsHelpCenterOpen] = useState(false);
   const [isPublishMenuOpen, setIsPublishMenuOpen] = useState(false);
@@ -1268,7 +1281,7 @@ const App: React.FC = () => {
       studioTheme === "sunny" ? "light" : "dark";
   }, [studioTheme]);
   const [rightSidebarTab, setRightSidebarTab] = useState<
-    "properties" | "layers" | "prefabs" | "assets"
+    "properties" | "layers"
   >("properties");
   const [leftSidebarWidth, setLeftSidebarWidth] = useState(256);
   const [rightSidebarWidth, setRightSidebarWidth] = useState(() =>
@@ -1480,20 +1493,20 @@ const App: React.FC = () => {
   const [isCanvasResizeMode, setIsCanvasResizeMode] = useState(false);
 
   useEffect(() => {
-    if (editorMode === "stage") {
+    if (canvasEditorMode === "stage") {
       setHideEditorHud(true);
     }
-  }, [editorMode]);
+  }, [canvasEditorMode]);
 
   useEffect(() => {
     if (
       isPlaying ||
-      (editorMode !== "stage" && editorMode !== "ui_stage")
+      (canvasEditorMode !== "stage" && canvasEditorMode !== "ui_stage")
     ) {
       setIsCanvasResizeMode(false);
       setIsResizingCanvas(null);
     }
-  }, [editorMode, isPlaying]);
+  }, [canvasEditorMode, isPlaying]);
 
   useEffect(() => {
     if (!isResizingCanvas) return;
@@ -2167,14 +2180,37 @@ const App: React.FC = () => {
     autosaveQueueRef.current?.enqueue(project);
   }, [hasLoadedStoredProject, project]);
 
-  const handleExportProject = (
-    mode: "used" | "references" | "library" = "used",
+  const handleExportProject = async (
+    mode: "package" | "used" | "references" | "library" = "package",
   ) => {
+    if (isPackaging) return;
+    if (mode === "package") {
+      setIsPackaging(true);
+      setProjectFileStatus({ kind: "busy", message: "Preparing project + files…" });
+      try {
+        const { createProjectPackage } = await import("./utils/projectPackage");
+        const result = await createProjectPackage(project, packaged => generateExportHtml(packaged, { preserveAssetSources: true }));
+        const url = URL.createObjectURL(new Blob([new Uint8Array(result.bytes).buffer], { type: "application/zip" }));
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = `${project.name.replace(/[^a-z0-9_-]/gi, "_")}_project.zip`;
+        document.body.appendChild(anchor); anchor.click(); anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setProjectFileStatus({ kind: "success", message: `Exported ${project.name}: ${result.assetFiles} asset files, readable JSON, and playable HTML. ${result.linkedSources} existing web links remain linked.` });
+      } catch (error) { setProjectFileStatus({ kind: "error", message: `Project export stopped: ${String(error)}` }); }
+      finally { setIsPackaging(false); }
+      return;
+    }
+    // A linked-only JSON cannot carry local files. Stop rather than guess URLs or drop art.
+    if (mode === "references") {
+      let embedded = false;
+      JSON.stringify(project, (_key, value) => { if (typeof value === "string" && /^(data:|blob:|filesystem:)/i.test(value)) embedded = true; return value; });
+      if (embedded) { showError("This project has local or edited assets. Choose Project + files to export without embedded data and keep every asset."); return; }
+    }
     try {
-      const strippedProject = prepareProjectForExport(project, {
+      const strippedProject = mode === "references" ? project : prepareProjectForExport(project, {
         assetScope: mode === "library" ? "all" : "used",
-        includeEmbeddedAssetData:
-          mode === "references" ? false : true,
+        includeEmbeddedAssetData: true,
         keepFavoriteAssets: mode === "library",
       });
       const jsonStr = JSON.stringify(strippedProject);
@@ -2208,9 +2244,31 @@ const App: React.FC = () => {
     }
   };
 
-  const handleImportProject = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImportProject = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (/\.zip$/i.test(file.name)) {
+      setProjectFileStatus({ kind: "busy", message: `Opening ${file.name}…` });
+      try {
+        const { readProjectPackage } = await import("./utils/projectPackage");
+        const imported = await readProjectPackage(new Uint8Array(await file.arrayBuffer()));
+        // Packages open the complete saved project; legacy JSON keeps its merge behavior.
+        pushHistory(normalizeRestoredProject(imported, project));
+        setCodePlayHtml("");
+        setIsPlaying(false);
+        setSelectedObjectId(null);
+        setSelectedMultiIds([]);
+        setActiveUiMenus([]);
+        setActiveDialogue(null);
+        setActiveCutscene(null);
+        setPreviewDialogue(null);
+        closePlayOverlays();
+        setEditorMode("stage");
+        setProjectFileStatus({ kind: "success", message: `Opened ${imported.name}. Your previous project is available with Undo.` });
+      } catch (error) { setProjectFileStatus({ kind: "error", message: `Project import stopped: ${String(error)}` }); }
+      finally { if (fileInputRef.current) fileInputRef.current.value = ""; }
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
@@ -2745,7 +2803,7 @@ const App: React.FC = () => {
   };
 
   const getWorkingScene = () => {
-    if (editorMode === "ui_stage" && !isPlaying) {
+    if (canvasEditorMode === "ui_stage" && !isPlaying) {
       return (
         (project.uiMenus || []).find((s) => s.id === project.currentUiMenuId) ||
         (project.uiMenus || [])[0] ||
@@ -3130,7 +3188,7 @@ const App: React.FC = () => {
 
   const updateScene = (updates: Partial<typeof currentScene>) => {
     if (!currentScene) return;
-    const isUI = editorMode === "ui_stage" && !isPlaying;
+    const isUI = canvasEditorMode === "ui_stage" && !isPlaying;
     const newProject = {
       ...project,
       [isUI ? "uiMenus" : "scenes"]: (
@@ -3152,7 +3210,7 @@ const App: React.FC = () => {
 
   const updateObject = (id: string, updates: Partial<SceneObject>) => {
     if (!currentScene) return;
-    const isUI = editorMode === "ui_stage" && !isPlaying;
+    const isUI = canvasEditorMode === "ui_stage" && !isPlaying;
     const newProject = {
       ...project,
       [isUI ? "uiMenus" : "scenes"]: (
@@ -3175,7 +3233,7 @@ const App: React.FC = () => {
     sourceProject: Project,
     edits: Record<string, ObjectGeometryEdit>,
     targetSceneId = currentScene.id,
-    isUI = editorMode === "ui_stage" && !isPlaying,
+    isUI = canvasEditorMode === "ui_stage" && !isPlaying,
   ): Project => {
     const editIds = Object.keys(edits);
     if (!editIds.length) return sourceProject;
@@ -3233,7 +3291,7 @@ const App: React.FC = () => {
   const handleInsertAssetToStage = (asset: any) => {
     if (isPlaying) return;
 
-    const isUI = editorMode === "ui_stage" && !isPlaying;
+    const isUI = canvasEditorMode === "ui_stage" && !isPlaying;
     const targetCollection = isUI ? "uiMenus" : "scenes";
     const targetId = isUI ? project.currentUiMenuId : project.currentSceneId;
     const targetScene =
@@ -3575,7 +3633,7 @@ const App: React.FC = () => {
       reader.readAsDataURL(file);
     });
 
-  const importFilesToLibrary = async (files: File[]) => {
+  const importFilesToLibrary = async (files: File[], category?: string) => {
     const results = await Promise.all(files.map(readDroppedFile));
     const imported = results.filter(
       (result): result is LocalAssetReadSuccess => "asset" in result,
@@ -3590,7 +3648,7 @@ const App: React.FC = () => {
     setProject((current) => ({
       ...current,
       assets: [
-        ...imported.map((result) => result.asset),
+        ...imported.map((result) => category ? { ...result.asset, category } : result.asset),
         ...current.assets,
       ],
     }));
@@ -3631,7 +3689,7 @@ const App: React.FC = () => {
           return;
         }
 
-        const isUI = editorMode === "ui_stage";
+        const isUI = canvasEditorMode === "ui_stage";
         const targetCollection = isUI ? "uiMenus" : "scenes";
         const targetId = isUI
           ? project.currentUiMenuId
@@ -3740,7 +3798,7 @@ const App: React.FC = () => {
              x: placement.x,
              y: placement.y,
            };
-           const isUI = editorMode === "ui_stage";
+           const isUI = canvasEditorMode === "ui_stage";
            const newProject = {
               ...project,
               [isUI ? "uiMenus" : "scenes"]: (project[isUI ? "uiMenus" : "scenes"] || []).map((s) => s.id === currentScene.id ? { ...s, objects: [...s.objects, newObj] } : s)
@@ -4341,7 +4399,7 @@ const App: React.FC = () => {
         didDragRef.current &&
         Object.keys(finalEdits).length > 0
       ) {
-        const isUI = editorMode === "ui_stage" && !isPlaying;
+        const isUI = canvasEditorMode === "ui_stage" && !isPlaying;
         const targetSceneId = currentScene.id;
         setProject((prev) =>
           applyObjectGeometryEdits(prev, finalEdits, targetSceneId, isUI),
@@ -4391,8 +4449,7 @@ const App: React.FC = () => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       // Don't trigger if typing in an input text area
       if (
-        document.activeElement?.tagName === "INPUT" ||
-        document.activeElement?.tagName === "TEXTAREA"
+        document.activeElement?.matches('input, textarea, select, [contenteditable="true"]')
       )
         return;
 
@@ -4476,10 +4533,11 @@ const App: React.FC = () => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((!selectedObjectId && selectedMultiIds.length === 0) || isPlaying)
         return;
+      // Feature controls must not move selected objects on the adjacent canvas.
+      if (document.activeElement?.closest(".studio-feature-dock")) return;
       // Don't nudge if typing in an input
       if (
-        document.activeElement?.tagName === "INPUT" ||
-        document.activeElement?.tagName === "TEXTAREA"
+        document.activeElement?.matches('input, textarea, select, [contenteditable="true"]')
       )
         return;
 
@@ -4521,7 +4579,7 @@ const App: React.FC = () => {
           ...p,
           scenes: p.scenes.map((s) => {
             if (
-              editorMode === "stage" &&
+              canvasEditorMode === "stage" &&
               s.id === currentScene.id
             ) {
               return {
@@ -4533,7 +4591,7 @@ const App: React.FC = () => {
           }),
           uiMenus: p.uiMenus?.map((m) => {
             if (
-              editorMode === "ui_stage" &&
+              canvasEditorMode === "ui_stage" &&
               m.id === currentScene.id
             ) {
               return {
@@ -4623,10 +4681,16 @@ const App: React.FC = () => {
   };
 
   const togglePlayMode = () => {
+    if (codePlayHtml) { setCodePlayHtml(""); return; }
+    if (!isPlaying && (project.globalSettings.customHtml || project.globalSettings.customCss?.trim() || project.globalSettings.customJavaScript)) {
+      try { setCodePlayHtml(generateExportHtml(project, { preserveAssetSources: true })); }
+      catch (error) { showError(`Game preview could not start: ${String(error)}`); }
+      return;
+    }
     const newState = !isPlaying;
     if (newState) {
       editorModeBeforePlayRef.current = editorMode;
-      if (editorMode !== "stage" && editorMode !== "ui_stage") {
+      if (canvasEditorMode !== "stage" && canvasEditorMode !== "ui_stage") {
         setEditorMode("stage");
       }
     } else {
@@ -6041,10 +6105,10 @@ const App: React.FC = () => {
     deviceFrame &&
     deviceFrameAsset &&
     deviceFrameSrc &&
-    (isPlaying || editorMode === "stage" || editorMode === "ui_stage")
+    (isPlaying || canvasEditorMode === "stage" || canvasEditorMode === "ui_stage")
   );
   const coordinateScene =
-    editorMode === "ui_stage" && !isPlaying
+    canvasEditorMode === "ui_stage" && !isPlaying
       ? project.scenes.find((scene) => scene.id === project.currentSceneId) ||
         project.scenes[0] ||
         currentScene
@@ -6246,7 +6310,7 @@ const App: React.FC = () => {
   }, [activeRosterCharacterId, project.characters, rpgTab]);
 
   useEffect(() => {
-    if (editorMode !== "stage" && editorMode !== "ui_stage") {
+    if (isResizingCanvas || (canvasEditorMode !== "stage" && canvasEditorMode !== "ui_stage")) {
       return;
     }
     const fitForWorkspace = () => {
@@ -6288,8 +6352,9 @@ const App: React.FC = () => {
       window.removeEventListener("resize", fitForWorkspace);
     };
   }, [
-    editorMode,
+    canvasEditorMode,
     isPlaying,
+    isResizingCanvas,
     logicalStageHeight,
     logicalStageWidth,
     rightSidebarWidth,
@@ -8474,7 +8539,7 @@ const App: React.FC = () => {
   const createSmartUiRegion = (kind: SmartUiRegionKind) => {
     const stageW = logicalStageWidth || project.globalSettings.stageWidth || 800;
     const stageH = logicalStageHeight || project.globalSettings.stageHeight || 600;
-    const isOnUiCanvas = editorMode === "ui_stage" && !isPlaying && currentScene?.id !== "fallback";
+    const isOnUiCanvas = canvasEditorMode === "ui_stage" && !isPlaying && currentScene?.id !== "fallback";
     const targetMenu =
       isOnUiCanvas
         ? currentScene
@@ -8967,6 +9032,7 @@ const App: React.FC = () => {
   );
 
   const handleWorkflowModeChange = (mode: EditorMode) => {
+    setCodePlayHtml("");
     if (isPlaying) {
       setIsPlaying(false);
       setRuntimeOverrides({});
@@ -8984,6 +9050,7 @@ const App: React.FC = () => {
   };
 
   const handleWorkflowExport = () => {
+    setCodePlayHtml("");
     if (isPlaying) {
       setIsPlaying(false);
       setRuntimeOverrides({});
@@ -9343,26 +9410,26 @@ const App: React.FC = () => {
 	                  <div className="rounded-xl border border-neutral-800 bg-neutral-900/45 p-3">
 	                    <div className="mb-2 flex items-center justify-between gap-2">
 	                      <span className="font-bold text-neutral-300 uppercase tracking-wider text-[9px]">
-	                        JSON export size
+	                        Project export
 	                      </span>
 	                      <span className="text-[9px] font-semibold text-neutral-500">
-	                        used assets by default
+	                        files stay separate
 	                      </span>
 	                    </div>
 	                    <div className="grid grid-cols-3 gap-2">
 	                      <button
 	                        onClick={() => {
-	                          handleExportProject("used");
+	                          handleExportProject("package");
 	                          setIsBackupMenuOpen(false);
 	                        }}
 	                        className="flex flex-col items-start justify-center gap-0.5 rounded-lg border border-emerald-400/35 bg-emerald-400/10 px-2.5 py-2 text-left font-semibold text-emerald-100 transition-all hover:bg-emerald-400/20 active:scale-95"
-	                        title="Download editable JSON with only assets currently referenced by the game. Used uploads stay embedded so images survive cross-editor imports."
+	                        title="Download a ZIP containing readable project JSON, every local asset as a real file, and a playable game. Existing web links remain linked."
 	                      >
 	                        <span className="flex items-center gap-1.5">
-	                          <Download size={13} /> Clean
+	                          <Download size={13} /> Project + files
 	                        </span>
 	                        <span className="text-[9px] font-medium text-emerald-100/75">
-	                          self-contained
+	                          ZIP · no embedded assets
 	                        </span>
 	                      </button>
 	                      <button
@@ -9389,26 +9456,26 @@ const App: React.FC = () => {
 	                        title="Download editable JSON with the complete asset library included."
 	                      >
 	                        <span className="flex items-center gap-1.5">
-	                          <Package size={13} /> Full
+	                          <Package size={13} /> Legacy JSON
 	                        </span>
 	                        <span className="text-[9px] font-medium text-amber-100/75">
-	                          all assets
+	                          embedded backup
 	                        </span>
 	                      </button>
 	                    </div>
 	                    <p className="mt-2 text-[10px] leading-snug text-neutral-500">
-	                      Repo refs keeps GitHub raw URLs and strips embedded base64; local-only uploads may need their files shared separately.
+	                      Project + files keeps images and audio outside the JSON. Existing web links stay linked. Legacy JSON backups and older imports remain available.
 	                    </p>
 	                  </div>
 	                  <div className="grid grid-cols-1 gap-2">
 	                    <label
 	                      className="flex items-center justify-center gap-1.5 py-2 bg-neutral-900 border border-neutral-800 hover:bg-neutral-800 hover:border-neutral-700 text-neutral-200 hover:text-white rounded-lg transition-all active:scale-95 cursor-pointer text-center font-semibold"
-	                      title="Upload a previously exported JSON backup from your computer"
+	                      title="Open a Cavebot project ZIP, JSON backup, or exported HTML game"
                     >
                       <Upload size={13} className="text-indigo-400" /> Upload File
                       <input
                         type="file"
-                        accept=".json,.html"
+                        accept=".zip,.json,.html"
                         className="hidden"
                         ref={fileInputRef}
                         onChange={(e) => {
@@ -9560,6 +9627,8 @@ const App: React.FC = () => {
 
       <StudioWorkflowNav
         editorMode={editorMode}
+        canvasLabel={currentScene.name}
+        onReturnToCanvas={() => setEditorMode(canvasEditorMode)}
         rpgTab={
           rpgTab === "quests" ||
           rpgTab === "stats" ||
@@ -9568,13 +9637,18 @@ const App: React.FC = () => {
             ? rpgTab
             : undefined
         }
-        isPlaying={isPlaying}
+        isPlaying={isPlaying || Boolean(codePlayHtml)}
         onModeChange={handleWorkflowModeChange}
         onRpgTabChange={setRpgTab}
         onTogglePlay={togglePlayMode}
         onExport={handleWorkflowExport}
       />
 
+      {projectFileStatus && <div className="studio-project-file-status" data-kind={projectFileStatus.kind}
+        role={projectFileStatus.kind === "error" ? "alert" : "status"}>
+        <span>{projectFileStatus.message}</span>
+        {projectFileStatus.kind !== "busy" && <button type="button" aria-label="Dismiss project file message" onClick={() => setProjectFileStatus(null)}><X size={16} /></button>}
+      </div>}
       {isPublishMenuOpen && (
         <div
           className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/65 p-4"
@@ -9587,10 +9661,10 @@ const App: React.FC = () => {
             <div className="mb-4 flex items-start justify-between gap-4">
               <div>
                 <h2 className="text-xl font-black text-white">
-                  What do you want to publish?
+                  Export your game
                 </h2>
                 <p className="mt-1 text-sm leading-relaxed text-neutral-300">
-                  HTML is the playable game. JSON is the editable project backup.
+                  Project + files keeps everything editable. HTML is a playable copy.
                 </p>
               </div>
               <button
@@ -9621,15 +9695,15 @@ const App: React.FC = () => {
 	              <button
 	                type="button"
 	                onClick={() => {
-	                  handleExportProject("used");
+	                  handleExportProject("package");
 	                  setIsPublishMenuOpen(false);
 	                }}
 	                data-testid="publish-clean-json"
 	                className="rounded-xl border border-indigo-300/50 bg-indigo-500/15 px-4 py-3 text-left font-bold text-indigo-100 hover:bg-indigo-500/25"
 	              >
-	                <span className="block text-base">Clean editable JSON</span>
+	                <span className="block text-base">Project + files (.zip)</span>
 	                <span className="block text-sm font-medium text-indigo-100/80">
-	                  Restore/edit later with only assets used by the game.
+	                  Readable JSON, real asset files, and playable HTML. Keeps the entire library.
 	                </span>
 	              </button>
             </div>
@@ -9637,12 +9711,13 @@ const App: React.FC = () => {
         </div>
       )}
 
-      <div className="studio-workspace relative min-h-0 flex flex-1 overflow-hidden">
-        {(editorMode === "stage" || editorMode === "ui_stage") && (
-          <>
+      <div className={`studio-workspace relative min-h-0 flex flex-1 overflow-hidden ${!isCanvasWorkspace && !isPlaying ? "has-feature-editor" : ""} ${(isFeatureExpanded || editorMode === "code") && !isCanvasWorkspace && !isPlaying ? "is-feature-expanded" : ""} ${codePlayHtml ? "is-code-playback" : ""}`}>
+        {codePlayHtml && <div className="studio-code-playback"><GamePreview html={codePlayHtml} /></div>}
+        {(canvasEditorMode === "stage" || canvasEditorMode === "ui_stage") && (
+          <div className={`studio-canvas-workspace flex min-w-0 flex-1 overflow-hidden ${!isPlaying && isCanvasWorkspace && canvasEditorMode === "stage" ? "has-scene-strip" : ""}`}>
             {/* Left Sidebar */}
-            {!isPlaying && isLibraryPaletteOpen && (
-              <aside className="studio-library-palette flex w-[300px] max-w-[34vw] shrink-0 flex-col border-r border-neutral-800 bg-neutral-950">
+            {!isPlaying && isCanvasWorkspace && isLibraryPaletteOpen && (
+              <aside className="studio-library-palette flex w-[230px] max-w-[34vw] shrink-0 flex-col border-r border-neutral-800 bg-neutral-950">
                 <div className="flex items-center gap-1 border-b border-neutral-800 bg-neutral-950 p-2">
                   <button
                     type="button"
@@ -9693,10 +9768,10 @@ const App: React.FC = () => {
                     <div className="flex min-h-0 flex-1 flex-col gap-3">
                       <div>
                         <div className="text-base font-black text-white">
-                          Asset Library
+                          Add to scene
                         </div>
                         <p className="mt-1 text-sm leading-relaxed text-neutral-300">
-                          Place files into the {editorMode === "ui_stage" ? "active UI screen" : "current room"}, or drag them onto the canvas.
+                          Place files into the {canvasEditorMode === "ui_stage" ? "active UI screen" : "current room"}, or drag them onto the canvas.
                         </p>
                       </div>
                       <button
@@ -9832,7 +9907,7 @@ const App: React.FC = () => {
                               asset={asset}
                               onDragStart={handleDragStartAsset}
                               onPrimaryAction={handleInsertAssetToStage}
-                              primaryLabel={editorMode === "ui_stage" ? "Place in UI screen" : "Place in room"}
+                              primaryLabel={canvasEditorMode === "ui_stage" ? "Place in UI screen" : "Place in room"}
                               onEditImage={setEditingAssetId}
                               onUpdateAsset={(assetId, updates) =>
                                 setProject((current) => ({
@@ -10008,6 +10083,13 @@ const App: React.FC = () => {
                               <span className="w-full truncate text-sm font-bold text-indigo-100">
                                 {pObj.name}
                               </span>
+                              <div className="flex items-center gap-2">
+                                <button type="button" className="text-xs text-cyan-200" onClick={() => handleInsertAssetToStage({ type: "custom_prefab", prefabData: pObj })}>Place</button>
+                                <button type="button" aria-label={`Delete stamp ${pObj.name}`} className="text-xs text-red-300"
+                                  onClick={() => setConfirmDialog({ isOpen: true, message: `Delete stamp ${pObj.name}?`,
+                                    onConfirm: () => setProject((current) => ({ ...current, prefabs: (current.prefabs || []).filter((stamp) => stamp !== pObj && (!pObj.id || stamp.id !== pObj.id)) })),
+                                  })}>Delete</button>
+                              </div>
                             </div>
                           ))}
                         </div>
@@ -10138,6 +10220,7 @@ const App: React.FC = () => {
                   >
                     <Music size={14} />
                   </button>
+                  <details className="studio-screen-shortcuts"><summary>Add game screen</summary><div>
                   <button
                     type="button"
                     onClick={() =>
@@ -10178,11 +10261,12 @@ const App: React.FC = () => {
                   >
                     Almanac GUI
                   </button>
+                  </div></details>
                 </div>
               )}
 
               {/* Docked canvas manager keeps navigation clear of the artwork. */}
-              {(editorMode === "stage" || editorMode === "ui_stage") &&
+              {(canvasEditorMode === "stage" || canvasEditorMode === "ui_stage") &&
                 !isPlaying && (
                   <div
                     className="studio-quick-edit-toolbar relative z-30 flex flex-wrap border border-neutral-700 rounded-lg items-center gap-1"
@@ -10191,7 +10275,10 @@ const App: React.FC = () => {
                     <button
                       type="button"
                       aria-expanded={isLibraryPaletteOpen}
-                      onClick={() => setIsLibraryPaletteOpen((open) => !open)}
+                      onClick={() => {
+                        if (!isCanvasWorkspace) setEditorMode(canvasEditorMode);
+                        setIsLibraryPaletteOpen((open) => !open);
+                      }}
                       className="rounded border border-neutral-700 px-3 py-1 text-xs font-bold"
                     >
                       {isLibraryPaletteOpen ? "Hide Assets" : "Show Assets"}
@@ -10199,20 +10286,24 @@ const App: React.FC = () => {
                     <button
                       type="button"
                       aria-expanded={rightSidebarWidth > 0}
-                      onClick={() => setRightSidebarWidth((width) => width > 0 ? 0 : 320)}
+                      onClick={() => {
+                        if (!isCanvasWorkspace) setEditorMode(canvasEditorMode);
+                        setRightSidebarWidth((width) => width > 0 ? 0 : 320);
+                      }}
                       className="rounded border border-neutral-700 px-3 py-1 text-xs font-bold"
                     >
                       {rightSidebarWidth > 0 ? "Hide Inspector" : "Show Inspector"}
                     </button>
+                    <details className="studio-canvas-options"><summary>Canvas &amp; interface settings</summary><div>
                     <div
-                      className={`flex items-center gap-2 rounded-md px-2 transition-all ${editorMode === "stage" ? "bg-indigo-600 text-white shadow-inner" : "text-neutral-400 hover:text-white hover:bg-neutral-800"}`}
+                      className={`flex items-center gap-2 rounded-md px-2 transition-all ${canvasEditorMode === "stage" ? "bg-indigo-600 text-white shadow-inner" : "text-neutral-400 hover:text-white hover:bg-neutral-800"}`}
                     >
                       <span className="pointer-events-none whitespace-nowrap font-comic text-xs font-bold">
                         🎮 Scene
                       </span>
                       <select
                         aria-label="Room canvas"
-                        className={`bg-neutral-950/55 outline-none px-2 py-1 text-xs font-bold w-32 cursor-pointer border border-white/10 rounded-sm ${editorMode === "stage" ? "text-white" : "text-neutral-300"}`}
+                        className={`bg-neutral-950/55 outline-none px-2 py-1 text-xs font-bold w-32 cursor-pointer border border-white/10 rounded-sm ${canvasEditorMode === "stage" ? "text-white" : "text-neutral-300"}`}
                         value={project.currentSceneId}
                         onChange={(e) => {
                           setEditorMode("stage");
@@ -10266,14 +10357,14 @@ const App: React.FC = () => {
                     </div>
 
                     <div
-                      className={`flex items-center gap-2 rounded-md px-2 transition-all ${editorMode === "ui_stage" ? "bg-emerald-600 text-white shadow-inner" : "text-neutral-400 hover:text-white hover:bg-neutral-800"}`}
+                      className={`flex items-center gap-2 rounded-md px-2 transition-all ${canvasEditorMode === "ui_stage" ? "bg-emerald-600 text-white shadow-inner" : "text-neutral-400 hover:text-white hover:bg-neutral-800"}`}
                     >
                       <span className="pointer-events-none whitespace-nowrap font-comic text-xs font-bold">
                         ✨ UI
                       </span>
                       <select
                         aria-label="Screen UI canvas"
-                        className={`bg-neutral-950/55 outline-none px-2 py-1 text-xs font-bold w-28 cursor-pointer border border-white/10 rounded-sm ${editorMode === "ui_stage" ? "text-white" : "text-neutral-300"}`}
+                        className={`bg-neutral-950/55 outline-none px-2 py-1 text-xs font-bold w-28 cursor-pointer border border-white/10 rounded-sm ${canvasEditorMode === "ui_stage" ? "text-white" : "text-neutral-300"}`}
                         value={project.currentUiMenuId || ""}
                         onChange={(e) => {
                           if (!e.target.value) return;
@@ -10326,7 +10417,7 @@ const App: React.FC = () => {
                       </button>
                     </div>
 
-                    {editorMode === "ui_stage" && !isPlaying && (
+                    {canvasEditorMode === "ui_stage" && !isPlaying && (
                       <div className="flex items-center gap-1 rounded-md border border-cyan-300/25 bg-cyan-400/10 px-2 py-1">
                         <span className="whitespace-nowrap font-comic text-[11px] font-bold text-cyan-100">
                           Smart regions
@@ -10436,7 +10527,7 @@ const App: React.FC = () => {
                       </button>
                     )}
 
-                    {editorMode === "stage" && (
+                    {canvasEditorMode === "stage" && (
                       <button
                         type="button"
                         onClick={() => setIsCanvasResizeMode((active) => !active)}
@@ -10451,6 +10542,7 @@ const App: React.FC = () => {
                         {isCanvasResizeMode ? "Done Resizing Room" : "Resize Room"}
                       </button>
                     )}
+                    </div></details>
                   </div>
                 )}
 
@@ -10469,7 +10561,7 @@ const App: React.FC = () => {
                 }}
               >
                 {/* Ghost Background Stage for UI Editing */}
-                {editorMode === "ui_stage" &&
+                {canvasEditorMode === "ui_stage" &&
                   !isPlaying &&
                   (() => {
                     const bgScene =
@@ -10613,7 +10705,7 @@ const App: React.FC = () => {
                       objectId: null,
                     });
                   }}
-                  className={`studio-canvas-stage absolute transition-all ${isPlaying ? "z-10 overflow-hidden shadow-none" : editorMode === "ui_stage" ? "overflow-visible shadow-2xl ring-4 ring-indigo-500/70 shadow-[0_0_30px_rgba(99,102,241,0.2)]" : "z-10 overflow-visible shadow-2xl ring-4 ring-pink-500 shadow-[0_0_40px_rgba(0,0,0,0.5)]"}`}
+                  className={`studio-canvas-stage absolute transition-all ${isPlaying ? "z-10 overflow-hidden shadow-none" : canvasEditorMode === "ui_stage" ? "overflow-visible shadow-2xl ring-4 ring-indigo-500/70 shadow-[0_0_30px_rgba(99,102,241,0.2)]" : "z-10 overflow-visible shadow-2xl ring-4 ring-pink-500 shadow-[0_0_40px_rgba(0,0,0,0.5)]"}`}
                   style={{
                     left: showDeviceFrame ? deviceFrameStageLeft : 0,
                     top: showDeviceFrame ? deviceFrameStageTop : 0,
@@ -10626,7 +10718,7 @@ const App: React.FC = () => {
                     backgroundColor: currentScene.backgroundColor,
                     outline: isPlaying
                       ? undefined
-                      : editorMode === "ui_stage"
+                      : canvasEditorMode === "ui_stage"
                         ? "4px solid rgba(129,140,248,.98)"
                         : "4px solid rgba(255,228,92,.98)",
                     outlineOffset: "6px",
@@ -11588,7 +11680,7 @@ const App: React.FC = () => {
                 </div>
 
                 {/* Ghost Foreground UI for Stage Editing */}
-                {editorMode === "stage" &&
+                {canvasEditorMode === "stage" &&
                   !isPlaying &&
                   !hideEditorHud &&
                   (project.uiMenus || [])
@@ -12435,7 +12527,7 @@ const App: React.FC = () => {
                   })()}
 
                 {/* HUD Overlay Preview */}
-                {(isPlaying || (editorMode === "ui_stage" && !hideEditorHud)) && hudOverlayAsset && (
+                {(isPlaying || (canvasEditorMode === "ui_stage" && !hideEditorHud)) && hudOverlayAsset && (
                   <div 
                     className="absolute z-[8500]"
                     style={getHudOverlayStyle()}
@@ -14937,7 +15029,7 @@ const App: React.FC = () => {
                   })}
 
                 {/* Drag-to-resize handles for canvas (stage) boundary */}
-                {!isPlaying && editorMode === "stage" && isCanvasResizeMode && (
+                {!isPlaying && canvasEditorMode === "stage" && isCanvasResizeMode && (
                   <>
                     <div className="pointer-events-none absolute left-1/2 top-3 z-[7000] -translate-x-1/2 rounded-full border border-amber-400/60 bg-neutral-950/95 px-3 py-1.5 font-comic text-xs font-bold text-amber-200 shadow-xl">
                       ROOM BOUNDARY · {logicalStageWidth} × {logicalStageHeight}
@@ -15140,7 +15232,7 @@ const App: React.FC = () => {
             </main>
 
             {/* Right Sidebar - Properties/Layers */}
-            {!isPlaying && (
+            {!isPlaying && isCanvasWorkspace && (
             <aside
               className={`studio-inspector flex-shrink-0 bg-neutral-900 border-l border-neutral-800 flex flex-col z-20 relative ${rightSidebarWidth === 0 ? "hidden" : ""}`}
               style={{
@@ -15169,15 +15261,15 @@ const App: React.FC = () => {
                   <Layers size={14} /> Layers
                 </button>
                 <button
-                  onClick={() => setRightSidebarTab("prefabs")}
-                  className={`flex-1 p-2 text-[11px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 transition-all ${rightSidebarTab === "prefabs" ? "text-indigo-400 border-b-2 border-indigo-500 bg-neutral-900" : "text-neutral-500 hover:text-neutral-300 hover:bg-neutral-900"}`}
+                  onClick={() => { setLibraryPaletteTab("prefabs"); setIsLibraryPaletteOpen(true); }}
+                  className="flex-1 p-2 text-[11px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 text-neutral-400 hover:text-white hover:bg-neutral-900"
                   aria-label="Open stamps panel"
                 >
                   <LayoutTemplate size={14} /> Stamps
                 </button>
                 <button
-                  onClick={() => setRightSidebarTab("assets")}
-                  className={`flex-1 p-2 text-[11px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 transition-all ${rightSidebarTab === "assets" ? "text-indigo-400 border-b-2 border-indigo-500 bg-neutral-900" : "text-neutral-500 hover:text-neutral-300 hover:bg-neutral-900"}`}
+                  onClick={() => { setLibraryPaletteTab("assets"); setIsLibraryPaletteOpen(true); }}
+                  className="flex-1 p-2 text-[11px] font-bold uppercase tracking-wider flex flex-col items-center justify-center gap-1 text-neutral-400 hover:text-white hover:bg-neutral-900"
                   aria-label="Open collected assets panel"
                 >
                   <Package size={14} /> Assets
@@ -15198,7 +15290,7 @@ const App: React.FC = () => {
                   <div className="flex flex-col gap-2">
                     <div className="flex justify-between items-center mb-2">
                       <div className="text-sm font-bold text-neutral-400 uppercase tracking-wider">
-                        {editorMode === "ui_stage"
+                        {canvasEditorMode === "ui_stage"
                           ? "UI Elements"
                           : "Visual Editor Objects"}
                       </div>
@@ -15277,7 +15369,7 @@ const App: React.FC = () => {
                               // Re-assign z-indices cleanly, starting from highest
                               const total = sortedObjects.length;
                               const isUI =
-                                editorMode === "ui_stage" && !isPlaying;
+                                canvasEditorMode === "ui_stage" && !isPlaying;
                               const newProject = {
                                 ...project,
                                 [isUI ? "uiMenus" : "scenes"]: (
@@ -15346,7 +15438,7 @@ const App: React.FC = () => {
                                     message: "Delete this object?",
                                     onConfirm: () => {
                                       const isUI =
-                                        editorMode === "ui_stage" && !isPlaying;
+                                        canvasEditorMode === "ui_stage" && !isPlaying;
                                       setProject((p) => ({
                                         ...p,
                                         [isUI ? "uiMenus" : "scenes"]: (
@@ -15457,242 +15549,6 @@ const App: React.FC = () => {
                   </div>
                 )}
 
-                {rightSidebarTab === "prefabs" && (
-                  <div className="flex flex-col gap-6">
-                    {/* User Custom Prefabs / Stamps */}
-                    <div className="flex flex-col gap-2">
-                       <div className="flex justify-between items-center mb-2">
-                          <div className="text-sm font-bold text-neutral-400 uppercase tracking-wider">
-                            My Stamps
-                          </div>
-                       </div>
-                       {(project.prefabs && project.prefabs.length > 0) ? (
-                         <div className="grid grid-cols-2 gap-2">
-                           {project.prefabs.map((pObj, i) => (
-                             <div
-                               key={pObj.id || i}
-                               draggable
-                               onDragStart={(e) =>
-                                 handleDragStartAsset(e, {
-                                   type: "custom_prefab",
-                                   prefabData: pObj
-                                 })
-                               }
-                               className="relative h-16 p-2 border border-dashed border-indigo-500/50 bg-indigo-500/10 rounded-lg cursor-grab hover:bg-indigo-500/20 flex flex-col items-center justify-center gap-1 transition-colors group"
-                             >
-                               {pObj.isText ? (
-                                  <Type size={16} className="text-indigo-400" />
-                               ) : pObj.isHitbox ? (
-                                  <Square size={16} className="text-red-400" />
-                               ) : pObj.isScript ? (
-                                  <FileCode size={16} className="text-blue-400" />
-                               ) : (
-                                  <ImageIcon size={16} className="text-indigo-400" />
-                               )}
-                               <span className="text-xs font-medium text-indigo-200 uppercase truncate w-full text-center">
-                                 {pObj.name}
-                               </span>
-                               <button 
-                                 className="absolute -top-2 -right-2 bg-red-500 hover:bg-red-400 text-white p-1 rounded-full opacity-0 group-hover:opacity-100 transition-opacity drop-shadow-md"
-                                 onClick={(e) => {
-                                   e.stopPropagation();
-                                   setConfirmDialog({
-                                     isOpen: true,
-                                     message: "Delete this prefab?",
-                                     onConfirm: () => {
-                                       setProject(p => ({
-                                         ...p,
-                                         prefabs: (p.prefabs || []).filter(pp => pp.id !== pObj.id)
-                                       }));
-                                     }
-                                   });
-                                 }}
-                               >
-                                 <X size={10} />
-                               </button>
-                             </div>
-                           ))}
-                         </div>
-                       ) : (
-                         <div className="text-xs text-neutral-500 italic p-4 text-center bg-neutral-900 border border-neutral-800 rounded-lg">
-                           Right click any object on the canvas and select "Save as Stamp" to add it here.
-                         </div>
-                       )}
-                    </div>
-
-                    <div className="flex flex-col gap-2">
-                      <div className="flex justify-between items-center mb-2">
-                        <div className="text-sm font-bold text-neutral-400 uppercase tracking-wider">
-                          Smart Stamps
-                        </div>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                      <div
-                        draggable
-                        onDragStart={(e) =>
-                          handleDragStartAsset(e, {
-                            type: "ui_element",
-                            uiElementType: "panel",
-                            name: "Block",
-                          })
-                        }
-                        className="h-16 p-2 border border-dashed border-indigo-500/50 bg-indigo-500/10 rounded-lg cursor-grab hover:bg-indigo-500/20 flex flex-col items-center justify-center gap-1 transition-colors"
-                      >
-                        <Square size={16} className="text-indigo-400" />
-                        <span className="text-sm font-medium text-indigo-200 uppercase">
-                          Block
-                        </span>
-                      </div>
-                      <div
-                        draggable
-                        onDragStart={(e) =>
-                          handleDragStartAsset(e, {
-                            type: "text",
-                            name: "Text Label",
-                          })
-                        }
-                        className="h-16 p-2 border border-dashed border-sky-500/50 bg-sky-500/10 rounded-lg cursor-grab hover:bg-sky-500/20 flex flex-col items-center justify-center gap-1 transition-colors"
-                      >
-                        <Type size={16} className="text-sky-400" />
-                        <span className="text-sm font-medium text-sky-200 uppercase">
-                          Text
-                        </span>
-                      </div>
-                      <div
-                        draggable
-                        onDragStart={(e) =>
-                          handleDragStartAsset(e, {
-                            type: "ui_element",
-                            uiElementType: "button",
-                            name: "UI Button",
-                          })
-                        }
-                        className="h-16 p-2 border border-dashed border-orange-500/50 bg-orange-500/10 rounded-lg cursor-grab hover:bg-orange-500/20 flex flex-col items-center justify-center gap-1 transition-colors"
-                      >
-                        <MousePointer2 size={16} className="text-orange-400" />
-                        <span className="text-sm font-medium text-orange-200 uppercase">
-                          Button
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                  </div>
-                )}
-
-                {rightSidebarTab === "assets" && (
-                  <div className="flex min-h-0 flex-1 flex-col gap-3">
-                    <div>
-                      <div className="font-comic text-base font-bold text-white">
-                        Collected Assets
-                      </div>
-                      <p className="mt-1 text-xs leading-relaxed text-neutral-400">
-                        Click Place or drag a file straight onto the {editorMode === "ui_stage" ? "active UI screen" : "current room"}. This is the same collection from Collect.
-                      </p>
-                    </div>
-                    <div className="flex gap-2">
-                      <label className="flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded border border-pink-400/45 bg-pink-500/10 px-2 py-2 font-comic text-xs font-bold text-pink-200 hover:bg-pink-500/20">
-                        <Upload size={14} /> Add files
-                        <input
-                          type="file"
-                          multiple
-                          accept="image/*,audio/*,video/*,.gif,.svg"
-                          className="hidden"
-                          onChange={(event) => {
-                            const files = Array.from(event.target.files || []);
-                            if (files.length) importFilesToLibrary(files);
-                            event.currentTarget.value = "";
-                          }}
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => fetchFromGitHub("", true)}
-                        disabled={isFetchingGithub}
-                        className="flex flex-1 items-center justify-center gap-1.5 rounded border border-[#00ffcc]/35 bg-[#00ffcc]/10 px-2 py-2 font-comic text-xs font-bold text-[#00ffcc] hover:bg-[#00ffcc]/20 disabled:opacity-50"
-                      >
-                        <FolderOpen size={14} /> Repo files
-                      </button>
-                    </div>
-                    {(repositoryFetchStatus || repositoryFolders.length > 0) && (
-                      <div className="rounded-lg border border-[#00ffcc]/15 bg-[#00ffcc]/5 p-2">
-                        {repositoryFetchStatus && (
-                          <div className="text-[10px] font-bold text-[#00ffcc]">
-                            {repositoryFetchStatus}
-                          </div>
-                        )}
-                        {repositoryFolders.length > 0 && (
-                          <div className="mt-2 flex flex-wrap gap-1">
-                            {repositoryFolders.slice(0, 12).map((folder) => (
-                              <button
-                                key={folder}
-                                type="button"
-                                onClick={() => fetchFromGitHub(folder, true)}
-                                disabled={isFetchingGithub}
-                                className="rounded border border-[#00ffcc]/20 bg-neutral-950 px-1.5 py-1 text-[9px] font-bold text-[#00ffcc] hover:border-[#00ffcc]/60 disabled:opacity-50"
-                                title={`Load ${folder}`}
-                              >
-                                {folder.split("/").pop()}
-                              </button>
-                            ))}
-                            {repositoryFolders.length > 12 && (
-                              <span className="rounded border border-neutral-700 bg-neutral-900 px-1.5 py-1 text-[9px] font-bold text-neutral-400">
-                                +{repositoryFolders.length - 12}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                    <div className="relative">
-                      <Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-neutral-500" />
-                      <input
-                        type="search"
-                        value={assetPaletteSearch}
-                        onChange={(event) => setAssetPaletteSearch(event.target.value)}
-                        placeholder="Search names, notes, or tags…"
-                        className="w-full rounded border border-neutral-700 bg-neutral-950 py-2 pl-8 pr-3 text-sm text-white outline-none focus:border-[#00ffcc]"
-                      />
-                    </div>
-                    <div className="min-h-0 flex-1 overflow-y-auto custom-scrollbar pr-0.5">
-                    <div className="flex flex-col gap-2 pb-3">
-                      {project.assets
-                        .filter((asset) => {
-                          const query = assetPaletteSearch.trim().toLowerCase();
-                          if (!query) return true;
-                          return [
-                            asset.name,
-                            asset.description || "",
-                            ...(asset.tags || []),
-                          ].some((value) => value.toLowerCase().includes(query));
-                        })
-                        .slice(0, 200)
-                        .map((asset) => (
-                          <AssetCard
-                            key={asset.id}
-                            asset={asset}
-                            className="rounded bg-neutral-950"
-                            onDragStart={handleDragStartAsset}
-                            onPrimaryAction={handleInsertAssetToStage}
-                            primaryLabel={editorMode === "ui_stage" ? "Place in UI screen" : "Place in room"}
-                            onEditImage={setEditingAssetId}
-                            onUpdateAsset={(assetId, updates) =>
-                              setProject((current) => ({
-                                ...current,
-                                assets: current.assets.map((candidate) =>
-                                  candidate.id === assetId
-                                    ? { ...candidate, ...updates }
-                                    : candidate,
-                                ),
-                              }))
-                            }
-                            prefixPrimaryLabel="+ "
-                          />
-                        ))}
-                    </div>
-                    </div>
-                  </div>
-                )}
-
                 {rightSidebarTab === "properties" &&
                   (!selectedObject ? (
                     <div className="space-y-2">
@@ -15790,7 +15646,7 @@ const App: React.FC = () => {
                             />
                           </div>
                         </div>
-                        {editorMode === "ui_stage" ? (
+                        {canvasEditorMode === "ui_stage" ? (
                           <div className="mt-4 rounded border border-cyan-500/25 bg-cyan-500/5 p-3">
                             <div className="font-comic text-xs font-bold text-cyan-300">
                               UI follows the current room
@@ -17438,7 +17294,7 @@ const App: React.FC = () => {
                             />
                           )}
 
-                          {editorMode === "ui_stage" &&
+                          {canvasEditorMode === "ui_stage" &&
                             !selectedObject.isHitbox &&
                             !selectedObject.isText &&
                             !selectedObject.isScript &&
@@ -18061,7 +17917,7 @@ const App: React.FC = () => {
                         <div className="space-y-3">
                           <h3 className="text-sm font-bold text-neutral-400 uppercase tracking-wider flex justify-between items-center">
                             <span>Position & Size</span>
-                            {editorMode === "ui_stage" && (
+                            {canvasEditorMode === "ui_stage" && (
                               <div className="flex gap-1">
                                 <button
                                   onClick={() =>
@@ -20152,7 +20008,7 @@ const App: React.FC = () => {
                                         iconAssetId: null,
                                         type: "key" as any,
                                       };
-                                      const isUI = editorMode === "ui_stage";
+                                      const isUI = canvasEditorMode === "ui_stage";
                                       const newProject = {
                                         ...project,
                                         inventoryItems: [
@@ -20260,7 +20116,7 @@ const App: React.FC = () => {
 	                                              : null,
                                             collectionCategory: "Scene pickups",
                                           };
-                                          const isUI = editorMode === "ui_stage";
+                                          const isUI = canvasEditorMode === "ui_stage";
                                           const newProject = {
                                             ...project,
                                             globalSettings: {
@@ -20778,11 +20634,38 @@ const App: React.FC = () => {
               </div>
             </aside>
             )}
-          </>
+            {!isPlaying && isCanvasWorkspace && canvasEditorMode === "stage" && <SceneFilmstrip
+              scenes={project.scenes} currentId={project.currentSceneId} sourceFor={getObjectMediaSrc}
+              onSelect={id => { setSelectedObjectId(null); setSelectedMultiIds([]); pushHistory({ ...project, currentSceneId: id }); }}
+              onManage={() => setEditorMode("scenes")}
+              onAdd={() => {
+                const scene: Scene = { id: uuidv4(), name: `Scene ${project.scenes.length + 1}`, objects: [],
+                  width: project.globalSettings.stageWidth || 800, height: project.globalSettings.stageHeight || 600, backgroundColor: "#101421" };
+                pushHistory({ ...project, scenes: [...project.scenes, scene], currentSceneId: scene.id });
+                setSelectedObjectId(null); setSelectedMultiIds([]);
+              }} />}
+          </div>
         )}
 
+        {!isPlaying && !isCanvasWorkspace && (
+          <section className="studio-feature-dock" aria-label={`${getStudioTool(editorMode, rpgTab).label} editor`}>
+            <header className="studio-feature-dock__bar">
+              <strong>{getStudioTool(editorMode, rpgTab).label}</strong>
+              <div>
+                {editorMode !== "code" && <button type="button" onClick={() => setIsFeatureExpanded((expanded) => !expanded)}>
+                  {isFeatureExpanded ? "Split view" : "Expand editor"}
+                </button>}
+                <button type="button" onClick={() => setEditorMode(canvasEditorMode)} aria-label="Close feature editor">
+                  <X size={16} />
+                </button>
+              </div>
+            </header>
+            <div className="studio-feature-dock__content">
+        {editorMode === "code" && <GameCodeWorkspace key={project.id} project={project}
+          onSave={code => pushHistory({ ...project, globalSettings: { ...project.globalSettings, ...code } })}
+          onExportHtml={handleExport} onExportPackage={() => { void handleExportProject("package"); }} />}
         {editorMode === "dialogue" && (
-          <div className="studio-page studio-feature-layout flex-1 flex gap-6 p-6 bg-neutral-950 overflow-hidden relative">
+          <div className="studio-dialogue-editor studio-page studio-feature-layout flex-1 flex gap-6 p-6 bg-neutral-950 overflow-hidden relative">
             <div
               className="studio-rail flex flex-col gap-4 border-r border-neutral-800 pr-6 relative flex-shrink-0"
               style={{ width: leftSidebarWidth }}
@@ -28596,11 +28479,14 @@ const App: React.FC = () => {
         {editorMode === "assets" && (
           <AssetLibraryManager
             project={project}
+            onImportFiles={importFilesToLibrary}
+            placementLabel={canvasEditorMode === "ui_stage" ? "Place in UI screen" : "Place in room"}
+            placementTarget={currentScene.name}
             updateProject={(updates) => pushHistory({ ...project, ...updates })}
             onEditImage={(assetId) => setEditingAssetId(assetId)}
             onPlaceAsset={(asset) => {
               handleInsertAssetToStage(asset);
-              setEditorMode("stage");
+              setEditorMode(canvasEditorMode);
             }}
           />
         )}
@@ -28621,6 +28507,9 @@ const App: React.FC = () => {
           />
         )}
 
+            </div>
+          </section>
+        )}
       </div>
 
       {/* Template Modal */}
@@ -28841,7 +28730,7 @@ const App: React.FC = () => {
                         ...p,
                         scenes: p.scenes.map((s) => {
                           if (
-                            editorMode === "stage" &&
+                            canvasEditorMode === "stage" &&
                             s.id === currentScene.id
                           ) {
                             return {
@@ -28853,7 +28742,7 @@ const App: React.FC = () => {
                         }),
                         uiMenus: p.uiMenus?.map((m) => {
                           if (
-                            editorMode === "ui_stage" &&
+                            canvasEditorMode === "ui_stage" &&
                             m.id === currentScene.id
                           ) {
                             return {
@@ -29285,6 +29174,10 @@ const App: React.FC = () => {
             imageSrc={deviceFrameSrc}
             assets={project.assets}
             scenes={project.scenes}
+            sceneObjects={[...project.scenes, ...(project.uiMenus || [])].flatMap((scene) =>
+              scene.objects.map((object) => ({ ...object, name: `${scene.name} / ${object.name || object.id}` })),
+            )}
+            characters={project.characters || []}
             dialogueTrees={project.dialogueTrees || []}
 	                  inventoryItems={project.inventoryItems || []}
 	                  quests={project.quests || []}
@@ -29307,9 +29200,7 @@ const App: React.FC = () => {
                     "novelty",
                   ]
             }
-            relationshipIds={(project.factions || []).map(
-              (faction) => faction.id,
-            )}
+            relationshipIds={buildRelationshipTargets(project.characters || [], project.factions || []).map((target) => target.id)}
             onCancel={() => setIsEditingShellControls(false)}
             onSave={(controls) => {
               pushHistory({
