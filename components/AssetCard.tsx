@@ -33,6 +33,7 @@ export function AssetCard({
   title,
 }: AssetCardProps) {
   const resolvedPrimaryLabel = `${prefixPrimaryLabel}${primaryLabel || getAssetActionLabel(asset)}`;
+  const [failedPreviewSrc, setFailedPreviewSrc] = React.useState<string | null>(null);
   const previewAudio = () => {
     const mediaFragment =
       asset.trimStart || asset.trimEnd
@@ -51,9 +52,14 @@ export function AssetCard({
       title={title || asset.name}
     >
       <div className="flex h-20 w-24 shrink-0 items-center justify-center rounded-lg bg-[linear-gradient(135deg,rgba(0,255,204,.08),rgba(255,79,200,.08))] p-2">
-        {asset.type === "image" ? (
+        {asset.type === "image" ? failedPreviewSrc === asset.src ? (
+          <span className="flex flex-col items-center gap-1 text-center text-[10px] text-neutral-400" title="The linked image could not load. Check or replace its source in the asset library.">
+            <ImageIcon size={22} /> Preview unavailable
+          </span>
+        ) : (
           <img
             src={asset.src}
+            onError={() => setFailedPreviewSrc(asset.src)}
             alt={asset.name}
             loading="lazy"
             className="h-full w-full object-contain"

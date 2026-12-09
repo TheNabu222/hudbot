@@ -98,7 +98,9 @@ import {
 } from "./types";
 import { generateExportHtml } from "./utils/exportHtml";
 import { GameCodeWorkspace, GamePreview } from "./components/GameCodeWorkspace";
+import { GameTransferDialog } from "./components/GameTransferDialog";
 import { SceneFilmstrip } from "./components/SceneFilmstrip";
+import { CanvasClickAssignments } from "./components/CanvasClickAssignments";
 import { TEMPLATES } from "./utils/templates";
 import { ImageEditorModal } from "./components/ImageEditorModal";
 import { exportToTwee, importFromTwee } from "./utils/twineAdapter";
@@ -1266,6 +1268,7 @@ const App: React.FC = () => {
   const editorModeBeforePlayRef = useRef<EditorMode>("stage");
   const [isHelpCenterOpen, setIsHelpCenterOpen] = useState(false);
   const [isPublishMenuOpen, setIsPublishMenuOpen] = useState(false);
+  const [isTransferOpen, setIsTransferOpen] = useState(false);
   const [isLibraryPaletteOpen, setIsLibraryPaletteOpen] = useState(() => window.innerWidth > 1000);
   const [libraryPaletteTab, setLibraryPaletteTab] = useState<
     "assets" | "prefabs" | "theme"
@@ -1287,7 +1290,29 @@ const App: React.FC = () => {
   const [rightSidebarWidth, setRightSidebarWidth] = useState(() =>
     window.innerWidth <= 1150 ? 0 : 320,
   );
+  useEffect(() => {
+    const narrow = window.matchMedia("(max-width: 1150px)");
+    const closeDrawers = () => {
+      if (narrow.matches) { setRightSidebarWidth(0); setIsLibraryPaletteOpen(false); }
+    };
+    narrow.addEventListener("change", closeDrawers);
+    return () => narrow.removeEventListener("change", closeDrawers);
+  }, []);
+  useEffect(() => {
+    if (isLibraryPaletteOpen && window.innerWidth <= 1150) setRightSidebarWidth(0);
+  }, [isLibraryPaletteOpen]);
   const [assetPaletteSearch, setAssetPaletteSearch] = useState("");
+  const [assetPaletteType, setAssetPaletteType] = useState("all");
+  const [assetPalettePage, setAssetPalettePage] = useState(0);
+  const paletteAssets = useMemo(() => {
+    const query = assetPaletteSearch.trim().toLowerCase();
+    return project.assets.filter(asset =>
+      (assetPaletteType === "all" || asset.type === assetPaletteType) &&
+      (!query || [asset.name, asset.description || "", ...(asset.tags || [])].some(value => value.toLowerCase().includes(query))),
+    );
+  }, [project.assets, assetPaletteSearch, assetPaletteType]);
+  const palettePageCount = Math.max(1, Math.ceil(paletteAssets.length / 80));
+  const palettePage = Math.min(assetPalettePage, palettePageCount - 1);
   const [activeTreeId, setActiveTreeId] = useState<string | null>(null);
   const [playerInventory, setPlayerInventory] = useState<string[]>([]);
   const [playerFlags, setPlayerFlags] = useState<string[]>([]);
@@ -2161,7 +2186,7 @@ const App: React.FC = () => {
     if (!autosaveQueueRef.current) {
       autosaveQueueRef.current = createCoalescedAutosaveQueue<Project>({
         debounceMs: 2000,
-        persist: (projectToPersist) => persistAutosaveProject(projectToPersist),
+        persist: async (projectToPersist) => { await persistAutosaveProject(projectToPersist); },
         onStatus: setSaveStatus,
         onError: (error) => {
           console.error("Failed to save project to IndexedDB", error);
@@ -3203,7 +3228,7 @@ const App: React.FC = () => {
     setSelectedObjectId(selection.selectedObjectId);
     setSelectedMultiIds(selection.selectedMultiIds);
     setSelectedHudWidget(null);
-    if (selection.selectedObjectId && rightSidebarWidth === 0) {
+    if (selection.selectedObjectId && rightSidebarWidth === 0 && window.innerWidth > 1150) {
       setRightSidebarWidth(320);
     }
   };
@@ -3515,6 +3540,7 @@ const App: React.FC = () => {
     };
     pushHistory(newProject);
     setSelectedObjectId(newObj.id);
+    if (window.innerWidth <= 760) setIsLibraryPaletteOpen(false);
     showError(
       shouldUseImageAsUiPageBacking
         ? `${asset.name || "Graphic"} is now the locked page art. Add live zones over its empty panels.`
@@ -3525,10 +3551,9 @@ const App: React.FC = () => {
   const handleDragStartAsset = (e: React.DragEvent, asset: any) => {
     // Omitting extremely large Data URL (base64) strings from the drag payload prevents crashing Chrome/Firefox
     // We will retrieve the src later by using the asset.id from the project.assets list
-    const transferPayload = {
-      ...asset,
-      src: asset.id ? undefined : getAssetDisplaySrc(asset),
-    };
+    const transferPayload = project.assets.some(candidate => candidate.id === asset.id)
+      ? { ...asset, src: undefined, dataURL: undefined }
+      : { ...asset, src: getAssetDisplaySrc(asset) };
     e.dataTransfer.setData("application/json", JSON.stringify(transferPayload));
   };
 
@@ -4028,7 +4053,7 @@ const App: React.FC = () => {
     if (obj.locked) return;
     e.preventDefault();
     e.stopPropagation();
-    if (rightSidebarWidth === 0) setRightSidebarWidth(320);
+    if (rightSidebarWidth === 0 && window.innerWidth > 1150) setRightSidebarWidth(320);
     setSelectedHudWidget(null);
     setContextMenu(null);
 
@@ -6326,7 +6351,7 @@ const App: React.FC = () => {
         ? deviceFrame!.outerHeight
         : logicalStageHeight;
       const toolbarHeight = Array.from(mainElement.querySelectorAll<HTMLElement>(
-        ".studio-stage-actions, .studio-quick-edit-toolbar",
+        ".studio-stage-actions, .studio-quick-edit-toolbar, .studio-click-assignment",
       )).reduce((height, toolbar) => height + toolbar.offsetHeight + 12, 0);
       const availableWidth = Math.max(80, mainElement.clientWidth - 48);
       const availableHeight = Math.max(80, mainElement.clientHeight - toolbarHeight - (isPlaying ? 48 : 88));
@@ -6344,7 +6369,10 @@ const App: React.FC = () => {
     const mainElement = document.querySelector<HTMLElement>(
       ".studio-stage-shell",
     );
-    if (mainElement) resizeObserver.observe(mainElement);
+    if (mainElement) {
+      resizeObserver.observe(mainElement);
+      mainElement.querySelectorAll<HTMLElement>(".studio-click-assignment").forEach(element => resizeObserver.observe(element));
+    }
     window.addEventListener("resize", fitForWorkspace);
     return () => {
       window.cancelAnimationFrame(frameId);
@@ -6359,6 +6387,8 @@ const App: React.FC = () => {
     logicalStageWidth,
     rightSidebarWidth,
     isLibraryPaletteOpen,
+    selectedObject?.id,
+    selectedObject?.interaction,
     showDeviceFrame,
     deviceFrame?.outerHeight,
     deviceFrame?.outerWidth,
@@ -9406,6 +9436,7 @@ const App: React.FC = () => {
                     );
                   })()}
 
+                  <button type="button" onClick={() => { setIsBackupMenuOpen(false); setIsTransferOpen(true); }} className="w-full rounded-xl border border-cyan-400/40 bg-cyan-400/10 p-3 text-left font-bold text-cyan-100 hover:bg-cyan-400/20">Transfer · Twine / GB Studio<span className="mt-1 block text-xs font-normal">Import or export a narrative edition.</span></button>
 	                  {/* Standard File Backup / Restore */}
 	                  <div className="rounded-xl border border-neutral-800 bg-neutral-900/45 p-3">
 	                    <div className="mb-2 flex items-center justify-between gap-2">
@@ -9649,6 +9680,13 @@ const App: React.FC = () => {
         <span>{projectFileStatus.message}</span>
         {projectFileStatus.kind !== "busy" && <button type="button" aria-label="Dismiss project file message" onClick={() => setProjectFileStatus(null)}><X size={16} /></button>}
       </div>}
+      {isTransferOpen && <GameTransferDialog project={project} onClose={() => setIsTransferOpen(false)} onOpen={incoming => {
+        pushHistory(normalizeRestoredProject(incoming, project));
+        setCodePlayHtml(""); setIsPlaying(false); setSelectedObjectId(null); setSelectedMultiIds([]);
+        setActiveUiMenus([]); setActiveDialogue(null); setActiveCutscene(null); setPreviewDialogue(null);
+        closePlayOverlays(); setEditorMode("stage"); setActiveTreeId(incoming.dialogueTrees[0]?.id || null);
+        setProjectFileStatus({ kind: "success", message: `Opened ${incoming.name}. Undo restores your previous game.` });
+      }} />}
       {isPublishMenuOpen && (
         <div
           className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/65 p-4"
@@ -9678,6 +9716,7 @@ const App: React.FC = () => {
               </button>
             </div>
             <div className="grid gap-3">
+              <button type="button" className="rounded-xl border border-cyan-300/50 bg-cyan-500/15 px-4 py-3 text-left font-bold text-cyan-100 hover:bg-cyan-500/25" onClick={() => { setIsPublishMenuOpen(false); setIsTransferOpen(true); }}>Transfer · Twine / GB Studio<span className="block text-sm font-medium text-cyan-100/80">Move scenes, dialogue, and choices between builders.</span></button>
               <button
                 type="button"
                 onClick={() => {
@@ -9717,7 +9756,7 @@ const App: React.FC = () => {
           <div className={`studio-canvas-workspace flex min-w-0 flex-1 overflow-hidden ${!isPlaying && isCanvasWorkspace && canvasEditorMode === "stage" ? "has-scene-strip" : ""}`}>
             {/* Left Sidebar */}
             {!isPlaying && isCanvasWorkspace && isLibraryPaletteOpen && (
-              <aside className="studio-library-palette flex w-[230px] max-w-[34vw] shrink-0 flex-col border-r border-neutral-800 bg-neutral-950">
+              <aside className="studio-library-palette flex w-[280px] max-w-[34vw] shrink-0 flex-col border-r border-neutral-800 bg-neutral-950">
                 <div className="flex items-center gap-1 border-b border-neutral-800 bg-neutral-950 p-2">
                   <button
                     type="button"
@@ -9763,9 +9802,12 @@ const App: React.FC = () => {
                   </button>
                 </div>
 
-                <div className="min-h-0 flex-1 overflow-y-auto p-3">
+                <div className="studio-library-scroll min-h-0 flex-1 overflow-y-auto p-3" tabIndex={0} aria-label="Asset panel contents">
                   {libraryPaletteTab === "assets" ? (
                     <div className="flex min-h-0 flex-1 flex-col gap-3">
+                      <details className="studio-library-import">
+                      <summary>Add files &amp; library tools</summary>
+                      <div className="flex flex-col gap-3 pt-3">
                       <div>
                         <div className="text-base font-black text-white">
                           Add to scene
@@ -9870,6 +9912,8 @@ const App: React.FC = () => {
                           Purge B64
                         </button>
                       </div>
+                      </div></details>
+                      <div className="studio-library-search">
                       <div className="relative">
                         <Search
                           size={14}
@@ -9878,36 +9922,37 @@ const App: React.FC = () => {
                         <input
                           type="search"
                           value={assetPaletteSearch}
-                          onChange={(event) =>
-                            setAssetPaletteSearch(event.target.value)
-                          }
+                          onChange={(event) => {
+                            setAssetPaletteSearch(event.target.value);
+                            setAssetPalettePage(0);
+                          }}
+                          aria-label="Search assets"
                           placeholder="Search assets…"
                           className="w-full rounded border border-neutral-700 bg-neutral-900 py-2 pl-8 pr-3 text-sm text-white outline-none focus:border-cyan-300"
                         />
                       </div>
+                      <label className="studio-library-filter">File type
+                        <select value={assetPaletteType} onChange={event => { setAssetPaletteType(event.target.value); setAssetPalettePage(0); }}>
+                          <option value="all">All files</option>
+                          <option value="image">Images</option><option value="audio">Audio</option>
+                          <option value="video">Video</option><option value="script">Scripts</option>
+                        </select>
+                      </label>
+                      <div className="studio-library-pages" aria-label="Asset pages">
+                        <button type="button" aria-label="Previous asset page" disabled={palettePage === 0} onClick={() => setAssetPalettePage(palettePage - 1)}>‹</button>
+                        <span role="status">{paletteAssets.length ? `${palettePage * 80 + 1}–${Math.min((palettePage + 1) * 80, paletteAssets.length)} of ${paletteAssets.length}` : "0 assets"}</span>
+                        <button type="button" aria-label="Next asset page" disabled={palettePage + 1 >= palettePageCount} onClick={() => setAssetPalettePage(palettePage + 1)}>›</button>
+                      </div>
+                      </div>
                       <div className="flex flex-col gap-2 pb-4">
-                        {project.assets
-                          .filter((asset) => {
-                            const query = assetPaletteSearch
-                              .trim()
-                              .toLowerCase();
-                            if (!query) return true;
-                            return [
-                              asset.name,
-                              asset.description || "",
-                              ...(asset.tags || []),
-                            ].some((value) =>
-                              value.toLowerCase().includes(query),
-                            );
-                          })
-                          .slice(0, 80)
-                          .map((asset) => (
+                        {paletteAssets.slice(palettePage * 80, (palettePage + 1) * 80).map((asset) => (
                             <AssetCard
                               key={asset.id}
-                              asset={asset}
+                              asset={{ ...asset, src: getAssetDisplaySrc(asset) }}
+                              className="studio-library-asset"
                               onDragStart={handleDragStartAsset}
                               onPrimaryAction={handleInsertAssetToStage}
-                              primaryLabel={canvasEditorMode === "ui_stage" ? "Place in UI screen" : "Place in room"}
+                              primaryLabel={canvasEditorMode === "ui_stage" && asset.type === "image" ? "Place in UI screen" : undefined}
                               onEditImage={setEditingAssetId}
                               onUpdateAsset={(assetId, updates) =>
                                 setProject((current) => ({
@@ -9921,11 +9966,16 @@ const App: React.FC = () => {
                               }
                             />
                           ))}
-                        {project.assets.length === 0 && (
-                          <div className="col-span-2 rounded-xl border border-neutral-800 bg-neutral-900 p-4 text-center text-sm text-neutral-300">
-                            No assets yet. Add files or load repo files.
+                        {paletteAssets.length === 0 && (
+                          <div className="rounded-xl border border-neutral-800 bg-neutral-900 p-4 text-center text-sm text-neutral-300">
+                            {project.assets.length ? "No matching assets. Change the search or file type." : "No assets yet. Open Add files & library tools to import files."}
                           </div>
                         )}
+                        {palettePageCount > 1 && <div className="studio-library-pages">
+                          <button type="button" disabled={palettePage === 0} onClick={() => setAssetPalettePage(palettePage - 1)}>Previous</button>
+                          <span>Page {palettePage + 1} / {palettePageCount}</span>
+                          <button type="button" disabled={palettePage + 1 >= palettePageCount} onClick={() => setAssetPalettePage(palettePage + 1)}>Next</button>
+                        </div>}
                       </div>
                     </div>
                   ) : libraryPaletteTab === "theme" ? (
@@ -10278,6 +10328,7 @@ const App: React.FC = () => {
                       onClick={() => {
                         if (!isCanvasWorkspace) setEditorMode(canvasEditorMode);
                         setIsLibraryPaletteOpen((open) => !open);
+                        if (!isLibraryPaletteOpen && window.innerWidth <= 1150) setRightSidebarWidth(0);
                       }}
                       className="rounded border border-neutral-700 px-3 py-1 text-xs font-bold"
                     >
@@ -10289,6 +10340,7 @@ const App: React.FC = () => {
                       onClick={() => {
                         if (!isCanvasWorkspace) setEditorMode(canvasEditorMode);
                         setRightSidebarWidth((width) => width > 0 ? 0 : 320);
+                        if (!rightSidebarWidth && window.innerWidth <= 1150) setIsLibraryPaletteOpen(false);
                       }}
                       className="rounded border border-neutral-700 px-3 py-1 text-xs font-bold"
                     >
@@ -10545,6 +10597,20 @@ const App: React.FC = () => {
                     </div></details>
                   </div>
                 )}
+
+              {!isPlaying && isCanvasWorkspace && selectedObject && currentScene && (
+                <CanvasClickAssignments key={selectedObject.id} object={selectedObject} project={project} scene={currentScene}
+                  onUpdate={updates => updateObject(selectedObject.id, updates)}
+                  onSequence={() => setEditingClickSequenceObjectId(selectedObject.id)}
+                  onAdvanced={() => {
+                    setRightSidebarTab("properties");
+                    setRightSidebarWidth(width => width || 340);
+                    if (window.innerWidth <= 1150) setIsLibraryPaletteOpen(false);
+                    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+                      window.dispatchEvent(new CustomEvent("open-accordion", { detail: { title: "Clicks, Cursors & Reactions" } }));
+                    }));
+                  }} />
+              )}
 
               <div
                 data-play-cursor-surface={isPlaying ? "true" : undefined}
